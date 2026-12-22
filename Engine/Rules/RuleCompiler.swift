@@ -13,6 +13,8 @@ public struct CompiledRule: Codable, Identifiable, Equatable, Sendable {
     public var nameOrTextContains: String?
     public var destinationPath: String
     public var enabled: Bool
+    public var lastRunAt: TimeInterval?
+    public var lastRunCount: Int?
 
     public init(
         id: String = UUID().uuidString,
@@ -21,7 +23,9 @@ public struct CompiledRule: Codable, Identifiable, Equatable, Sendable {
         fileExtension: String? = nil,
         nameOrTextContains: String? = nil,
         destinationPath: String,
-        enabled: Bool = true
+        enabled: Bool = true,
+        lastRunAt: TimeInterval? = nil,
+        lastRunCount: Int? = nil
     ) {
         self.id = id
         self.name = name
@@ -30,6 +34,8 @@ public struct CompiledRule: Codable, Identifiable, Equatable, Sendable {
         self.nameOrTextContains = nameOrTextContains
         self.destinationPath = destinationPath
         self.enabled = enabled
+        self.lastRunAt = lastRunAt
+        self.lastRunCount = lastRunCount
     }
 }
 

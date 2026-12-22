@@ -13,6 +13,43 @@ public struct CleanupAnalyzer: Sendable {
         public var files: [CleanupFile]
         /// One copy is kept; the rest are reclaimable.
         public var reclaimableBytes: Int64
+
+        public init(sha256: String, files: [CleanupFile], reclaimableBytes: Int64) {
+            self.sha256 = sha256
+            self.files = files
+            self.reclaimableBytes = reclaimableBytes
+        }
+
+        /// Returns the kept file for this group given an optional user override path.
+        public func keeper(overridePath: String?) -> CleanupFile? {
+            if let overridePath, let match = files.first(where: { $0.path == overridePath }) {
+                return match
+            }
+            return files.first
+        }
+
+        /// Short, truthful reason why a copy is kept by default or by user choice.
+        public func keeperReason(overridePath: String?) -> String {
+            guard let chosen = keeper(overridePath: overridePath) else { return "Keep this copy" }
+            if overridePath == chosen.path && chosen.path != files.first?.path {
+                return "Selected by you"
+            }
+            let other = files.first(where: { $0.path != chosen.path })
+            guard let other else { return "Keep this copy" }
+            if chosen.path.count < other.path.count {
+                return "Shorter path than \(other.fileName)"
+            }
+            if chosen.modifiedAt < other.modifiedAt {
+                return "Older copy"
+            }
+            return "First matching copy"
+        }
+
+        /// Returns every non-kept copy eligible for Trash.
+        public func removableFiles(overridePath: String?) -> [CleanupFile] {
+            let kept = keeper(overridePath: overridePath)?.path
+            return files.filter { $0.path != kept }
+        }
     }
 
     public struct CleanupFile: Sendable, Equatable, Identifiable {

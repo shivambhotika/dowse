@@ -1,5 +1,7 @@
 import SwiftUI
 import AppKit
+import PDFKit
+import AVFoundation
 import UniformTypeIdentifiers
 import GRDB
 import Engine
@@ -13,6 +15,7 @@ struct LiveCleanupView: View {
     @State private var findings: CleanupAnalyzer.Findings?
     @State private var selectedTileID = "duplicates"
     @State private var selectedPaths = Set<String>()
+    @State private var keeperOverrides: [String: String] = [:]
     @State private var undoBatchID: UUID?
     @State private var undoStripText: String?
     @State private var isScanning = false
@@ -46,8 +49,9 @@ struct LiveCleanupView: View {
         switch selectedTileID {
         case "duplicates":
             return findings.duplicateGroups.flatMap { group in
-                let keeper = group.files.first?.fileName ?? ""
-                return group.files.dropFirst().map { file in
+                let override = keeperOverrides[group.sha256]
+                let keeper = group.keeper(overridePath: override)?.fileName ?? ""
+                return group.removableFiles(overridePath: override).map { file in
                     (file, "Keeps \(keeper)")
                 }
             }
@@ -69,6 +73,11 @@ struct LiveCleanupView: View {
         currentFiles
             .filter { selectedPaths.contains($0.file.path) }
             .reduce(0) { $0 + $1.file.byteSize }
+    }
+
+    private var reviewBytes: Int64 {
+        let lookup = Dictionary(uniqueKeysWithValues: currentFiles.map { ($0.file.path, $0.file.byteSize) })
+        return trashReview.reduce(0) { $0 + (lookup[$1] ?? 0) }
     }
 
     var body: some View {
@@ -162,6 +171,84 @@ struct LiveCleanupView: View {
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if selectedTileID == "duplicates", let findings {
+                List(findings.duplicateGroups) { group in
+                    let override = keeperOverrides[group.sha256]
+                    let kept = group.keeper(overridePath: override)
+                    let reason = group.keeperReason(overridePath: override)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Exact duplicate · \(group.files.count) copies")
+                                .font(DesignSystem.sectionLabelFont)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text("Keeping: \(reason)")
+                                .font(.system(size: 11))
+                                .foregroundStyle(DesignSystem.accentText)
+                        }
+                        HStack(alignment: .top, spacing: 10) {
+                            ForEach(group.files) { file in
+                                let isKept = file.path == kept?.path
+                                let isSelected = selectedPaths.contains(file.path)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack(spacing: 6) {
+                                        if isKept {
+                                            Label("Keep", systemImage: "checkmark.circle.fill")
+                                                .font(.system(size: 11, weight: .semibold))
+                                                .foregroundStyle(.green)
+                                        } else {
+                                            Toggle("", isOn: Binding(
+                                                get: { isSelected },
+                                                set: { checked in
+                                                    if checked { selectedPaths.insert(file.path) }
+                                                    else { selectedPaths.remove(file.path) }
+                                                }
+                                            ))
+                                            .toggleStyle(.checkbox)
+                                            .labelsHidden()
+                                            .accessibilityLabel("Select \(file.fileName) for Trash")
+                                            Button("Keep this") {
+                                                let prevKept = kept?.path
+                                                keeperOverrides[group.sha256] = file.path
+                                                selectedPaths.remove(file.path)
+                                                if let prevKept, prevKept != file.path {
+                                                    selectedPaths.insert(prevKept)
+                                                }
+                                            }
+                                            .controlSize(.mini)
+                                        }
+                                        Spacer()
+                                        Text(Self.formatBytes(file.byteSize))
+                                            .font(DesignSystem.monoFont)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Text(file.fileName)
+                                        .font(.system(size: 12.5, weight: .medium))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Text((file.path as NSString).deletingLastPathComponent.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                                        .font(DesignSystem.monoFont)
+                                        .foregroundStyle(.tertiary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Text(Date(timeIntervalSince1970: file.modifiedAt), format: .dateTime.year().month().day())
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .padding(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(isKept ? Color.green.opacity(0.06) : Color.primary.opacity(0.025))
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(isKept ? Color.green.opacity(0.45) : DesignSystem.hairline, lineWidth: 1)
+                                )
+                            }
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
+                .listStyle(.inset)
             } else {
                 List(currentFiles, id: \.file.id) { item in
                     HStack(spacing: 10) {
@@ -254,7 +341,9 @@ struct LiveCleanupView: View {
                 }
                 Divider()
                 HStack {
-                    Text(Self.formatBytes(selectedBytes)).font(DesignSystem.monoFont).foregroundStyle(.secondary)
+                    Text("\(DesignSystem.countString(trashReview.count, singular: "file")) · \(Self.formatBytes(reviewBytes))")
+                        .font(DesignSystem.monoFont)
+                        .foregroundStyle(.secondary)
                     Spacer()
                     Button("Cancel") { reviewingTrash = false }.keyboardShortcut(.cancelAction)
                     Button("Move to Trash", role: .destructive) {
@@ -335,6 +424,7 @@ struct LibraryBrowserView: View {
     @State private var copiedToast = false
     @State private var pageSize = 120
     @State private var hasMorePages = false
+    @State private var isLoading = false
 
     enum ViewMode: String, CaseIterable {
         case grid = "Grid"
@@ -349,6 +439,7 @@ struct LibraryBrowserView: View {
         let byteSize: Int64
         let modifiedAt: TimeInterval
         let previewText: String?
+        let isICloudOffloaded: Bool
     }
 
     var body: some View {
@@ -363,7 +454,7 @@ struct LibraryBrowserView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                TextField("Search text, filename, color:blue…", text: $searchText)
+                TextField("Search text, filename…", text: $searchText)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 240)
                 Picker("View", selection: $viewMode) {
@@ -445,15 +536,28 @@ struct LibraryBrowserView: View {
                                         Text(item.fileName)
                                             .font(.system(size: 13, weight: .medium))
                                             .lineLimit(1)
+                                            .truncationMode(.middle)
                                         Text(item.previewText ?? (item.path as NSString).deletingLastPathComponent.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
                                             .font(.system(size: 11))
                                             .foregroundStyle(.tertiary)
                                             .lineLimit(1)
                                     }
                                     Spacer()
-                                    Text(ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file))
-                                        .font(DesignSystem.monoFont)
-                                        .foregroundStyle(.tertiary)
+                                    if item.isICloudOffloaded {
+                                        Button {
+                                            try? FileManager.default.startDownloadingUbiquitousItem(at: URL(fileURLWithPath: item.path))
+                                        } label: {
+                                            Label(ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file), systemImage: "icloud.and.arrow.down")
+                                                .font(.system(size: 10.5))
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                        .help("Stored in iCloud. Click to download.")
+                                    } else {
+                                        Text(ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file))
+                                            .font(DesignSystem.monoFont)
+                                            .foregroundStyle(.tertiary)
+                                    }
                                 }
                                 .tag(item.id)
                             }
@@ -531,6 +635,7 @@ struct LibraryBrowserView: View {
         let unified = state.unifiedSearch
         let limit = pageSize
         let space = activeSpace
+        isLoading = true
         Task {
             let page = (try? await unified.browseLibrary(space: space, query: query, offset: 0, limit: limit)) ?? (hits: [], hasMore: false)
             let mapped = page.hits.map { hit in
@@ -541,12 +646,14 @@ struct LibraryBrowserView: View {
                     ext: hit.ext,
                     byteSize: hit.byteSize,
                     modifiedAt: hit.modifiedAt,
-                    previewText: hit.snippet.isEmpty ? nil : hit.snippet
+                    previewText: hit.snippet.isEmpty ? nil : hit.snippet,
+                    isICloudOffloaded: UnifiedSearch.isICloudOffloaded(path: hit.path)
                 )
             }
             self.items = mapped
             self.hasMorePages = page.hasMore
             self.selectedItem = mapped.first(where: { $0.id == self.selectedItem?.id }) ?? mapped.first
+            self.isLoading = false
         }
     }
 }
@@ -588,14 +695,27 @@ private struct LibraryCardView: View {
             Text(item.fileName)
                 .font(.system(size: 12, weight: .semibold))
                 .lineLimit(1)
+                .truncationMode(.middle)
             HStack {
                 Text(FileKindVisuals.shortBadge(for: item.fileName) ?? item.ext.uppercased())
                     .font(.system(size: 9.5, weight: .bold))
                     .foregroundStyle(visual.tint)
                 Spacer()
-                Text(ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file))
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.tertiary)
+                if item.isICloudOffloaded {
+                    Button {
+                        try? FileManager.default.startDownloadingUbiquitousItem(at: URL(fileURLWithPath: item.path))
+                    } label: {
+                        Label(ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file), systemImage: "icloud.and.arrow.down")
+                            .font(.system(size: 9.5))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Stored in iCloud. Click to download.")
+                } else {
+                    Text(ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file))
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                }
             }
         }
         .padding(8)
@@ -606,10 +726,26 @@ private struct LibraryCardView: View {
                 .strokeBorder(isSelected ? DesignSystem.ore : DesignSystem.hairline, lineWidth: isSelected ? 1.5 : 1)
         )
         .task(id: item.path) {
-            guard ["png", "jpg", "jpeg", "heic", "webp", "gif", "tiff"].contains(item.ext) else { return }
+            guard !item.isICloudOffloaded else { return }
             let path = item.path
+            let ext = item.ext.lowercased()
+            let imageExts: Set<String> = ["png", "jpg", "jpeg", "heic", "webp", "gif", "tiff"]
+            let videoExts: Set<String> = ["mp4", "mov", "m4v", "avi", "mkv"]
+            guard imageExts.contains(ext) || ext == "pdf" || videoExts.contains(ext) else { return }
             let img: NSImage? = await Task.detached(priority: .utility) {
                 let url = URL(fileURLWithPath: path)
+                if ext == "pdf" {
+                    guard let doc = PDFDocument(url: url), let page = doc.page(at: 0) else { return nil }
+                    return page.thumbnail(of: NSSize(width: 320, height: 220), for: .cropBox)
+                }
+                if videoExts.contains(ext) {
+                    let asset = AVURLAsset(url: url)
+                    let gen = AVAssetImageGenerator(asset: asset)
+                    gen.appliesPreferredTrackTransform = true
+                    gen.maximumSize = CGSize(width: 320, height: 220)
+                    guard let cg = try? await gen.image(at: .zero).image else { return nil }
+                    return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                }
                 let opts: [CFString: Any] = [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
                     kCGImageSourceThumbnailMaxPixelSize: 320,
@@ -630,15 +766,27 @@ struct InboxView: View {
     @ObservedObject var state: DowseAppState
     @State private var isDropTargeted = false
     @State private var statusBanner: String?
+    @State private var errorBanner: String?
     @State private var lastSingleFileParent: URL?
+    @State private var suggestions: [ProactiveEngine.TriageSuggestion] = []
+    @State private var skippedIDs: Set<String> = []
+    @State private var pendingMove: PendingMove?
+
+    private struct PendingMove: Identifiable {
+        let id = UUID()
+        let suggestion: ProactiveEngine.TriageSuggestion
+        let destinationFolder: URL
+        let willCreateFolder: Bool
+        let hasNameConflict: Bool
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Inbox")
                         .font(DesignSystem.windowTitleFont)
-                    Text("Drop files or folders to index them immediately on-device.")
+                    Text("Drop files to index locally, or review suggested folder moves.")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
@@ -648,28 +796,36 @@ struct InboxView: View {
                     .buttonStyle(.borderedProminent)
             }
 
-            VStack(spacing: 10) {
+            HStack(spacing: 12) {
                 Image(systemName: isDropTargeted ? "tray.and.arrow.down.fill" : "tray.and.arrow.down")
-                    .font(.system(size: 32))
+                    .font(.system(size: 20))
                     .foregroundStyle(isDropTargeted ? AnyShapeStyle(DesignSystem.ore) : AnyShapeStyle(.tertiary))
-                Text("Drop files or folders here to add to Dowse")
-                    .font(.system(size: 14, weight: .medium))
-                Text("Files stay right where they are. Dowse reads them locally with Spotlight, PDFKit, Vision OCR, and Apple Speech.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 420)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Drop files or folders here to add to Dowse")
+                        .font(.system(size: 13, weight: .medium))
+                    Text("Files stay in place. Single files are indexed without watching their folder.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
             }
-            .frame(maxWidth: .infinity, minHeight: 180)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: 74)
             .background(isDropTargeted ? DesignSystem.ore.opacity(0.10) : Color.primary.opacity(0.025))
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(isDropTargeted ? DesignSystem.ore : DesignSystem.hairline, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
             )
             .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
                 handleDrop(providers: providers)
                 return true
+            }
+
+            if let errorBanner {
+                Label(errorBanner, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.red)
             }
 
             if let statusBanner {
@@ -685,6 +841,82 @@ struct InboxView: View {
                         }
                         .controlSize(.small)
                     }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("To review")
+                        .font(DesignSystem.sectionLabelFont)
+                        .foregroundStyle(.tertiary)
+                    if !suggestions.isEmpty {
+                        Text("\(suggestions.count)")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(DesignSystem.accentText)
+                    }
+                    Spacer()
+                    if !skippedIDs.isEmpty {
+                        Button("Show skipped (\(skippedIDs.count))") {
+                            skippedIDs.removeAll()
+                            persistSkipped()
+                            loadSuggestions()
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                if suggestions.isEmpty {
+                    Text("Nothing waiting for review.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 6)
+                } else {
+                    ScrollView {
+                        VStack(spacing: 6) {
+                            ForEach(suggestions) { item in
+                                HStack(spacing: 10) {
+                                    let visual = FileKindVisuals.iconAndTint(for: item.fileName)
+                                    Image(systemName: visual.icon)
+                                        .foregroundStyle(visual.tint)
+                                        .frame(width: 20)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.fileName)
+                                            .font(.system(size: 12.5, weight: .medium))
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Text("\(item.reason) · → \(item.suggestedFolder)")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                    }
+                                    Spacer()
+                                    Button("Skip") {
+                                        skip(item)
+                                    }
+                                    .controlSize(.small)
+                                    Button("Edit…") {
+                                        editDestination(for: item)
+                                    }
+                                    .controlSize(.small)
+                                    Button("Accept") {
+                                        prepareMove(for: item, destinationPath: (item.suggestedFolder as NSString).expandingTildeInPath)
+                                    }
+                                    .buttonStyle(DesignSystem.OreButtonStyle())
+                                    .controlSize(.small)
+                                }
+                                .padding(10)
+                                .background(Color.primary.opacity(0.03))
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(DesignSystem.hairline, lineWidth: 1)
+                                )
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 240)
                 }
             }
 
@@ -718,6 +950,136 @@ struct InboxView: View {
         }
         .padding(20)
         .background(DesignSystem.canvas)
+        .onAppear {
+            loadSkipped()
+            loadSuggestions()
+        }
+        .onChange(of: state.searchableCount) { _, _ in loadSuggestions() }
+        .sheet(item: $pendingMove) { move in
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Review move")
+                    .font(.title3.weight(.semibold))
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(move.suggestion.fileName)
+                        .font(.callout.weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text("From: \((move.suggestion.currentPath as NSString).abbreviatingWithTildeInPath)")
+                        .font(DesignSystem.monoFont)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                    Text("To: \(move.destinationFolder.appendingPathComponent(move.suggestion.fileName).path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))")
+                        .font(DesignSystem.monoFont)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                }
+                if move.willCreateFolder {
+                    Label("Destination folder does not exist yet and will be created.", systemImage: "folder.badge.plus")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.orange)
+                }
+                if move.hasNameConflict {
+                    Label("A file with this name already exists there. Move cancelled to avoid overwriting.", systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.red)
+                }
+                HStack {
+                    Spacer()
+                    Button("Cancel") { pendingMove = nil }.keyboardShortcut(.cancelAction)
+                    Button("Move 1 file") {
+                        executeMove(move)
+                    }
+                    .buttonStyle(DesignSystem.OreButtonStyle())
+                    .disabled(move.hasNameConflict)
+                }
+            }
+            .padding(20)
+            .frame(width: 520)
+        }
+    }
+
+    private func loadSkipped() {
+        guard let json = try? state.database.setting(forKey: "skippedTriageIDsJSON"),
+              let data = json.data(using: .utf8),
+              let ids = try? JSONDecoder().decode([String].self, from: data) else { return }
+        skippedIDs = Set(ids)
+    }
+
+    private func persistSkipped() {
+        if let data = try? JSONEncoder().encode(Array(skippedIDs).sorted()) {
+            try? state.database.setSetting(String(decoding: data, as: UTF8.self), forKey: "skippedTriageIDsJSON")
+        }
+    }
+
+    private func loadSuggestions() {
+        let db = state.database
+        let excluded = skippedIDs
+        Task.detached(priority: .utility) {
+            let items = ProactiveEngine(database: db).inboxTriageSuggestions(limit: 20, excludingIDs: excluded)
+            await MainActor.run {
+                self.suggestions = items
+            }
+        }
+    }
+
+    private func skip(_ item: ProactiveEngine.TriageSuggestion) {
+        skippedIDs.insert(item.fileID)
+        persistSkipped()
+        suggestions.removeAll { $0.fileID == item.fileID }
+    }
+
+    private func editDestination(for item: ProactiveEngine.TriageSuggestion) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = "Choose Folder"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        prepareMove(for: item, destinationPath: url.path)
+    }
+
+    private func prepareMove(for item: ProactiveEngine.TriageSuggestion, destinationPath: String) {
+        errorBanner = nil
+        let destURL = URL(fileURLWithPath: destinationPath, isDirectory: true).standardizedFileURL
+        var isDir: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: destURL.path, isDirectory: &isDir)
+        if exists && !isDir.boolValue {
+            errorBanner = "Destination is a file, not a folder."
+            return
+        }
+        let targetFile = destURL.appendingPathComponent(item.fileName)
+        let conflict = FileManager.default.fileExists(atPath: targetFile.path)
+        pendingMove = PendingMove(
+            suggestion: item,
+            destinationFolder: destURL,
+            willCreateFolder: !exists,
+            hasNameConflict: conflict
+        )
+    }
+
+    private func executeMove(_ move: PendingMove) {
+        pendingMove = nil
+        errorBanner = nil
+        do {
+            if move.willCreateFolder {
+                try FileManager.default.createDirectory(at: move.destinationFolder, withIntermediateDirectories: true)
+            }
+            let plan = ChorePlan.move(
+                files: [URL(fileURLWithPath: move.suggestion.currentPath)],
+                destination: move.destinationFolder
+            )
+            let batchID = try state.choreExecutor.execute(
+                plan,
+                intentDescription: "Moved \(move.suggestion.fileName) to \(move.destinationFolder.lastPathComponent)"
+            )
+            state.lastBatchID = batchID
+            statusBanner = "Moved \(move.suggestion.fileName) to \(move.destinationFolder.lastPathComponent). Undo from History."
+            suggestions.removeAll { $0.fileID == move.suggestion.fileID }
+        } catch {
+            errorBanner = "Couldn’t move \(move.suggestion.fileName): \(error.localizedDescription)"
+        }
     }
 
     private func pickFiles() {
@@ -778,10 +1140,14 @@ struct RulesView: View {
     @State private var preview: RuleReview?
     @State private var statusText: String?
     @State private var isCompiling = false
+    @State private var matchCounts: [String: Int] = [:]
 
     private struct RuleReview: Identifiable {
         let id = UUID()
+        let ruleID: String
         let name: String
+        let destination: URL
+        let willCreateDestination: Bool
         let plan: ChorePlan
         let preview: ChorePreview
     }
@@ -840,8 +1206,20 @@ struct RulesView: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(rule.name).font(.callout.weight(.semibold))
-                            Text((rule.destinationPath as NSString).abbreviatingWithTildeInPath)
-                                .font(DesignSystem.monoFont).foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            let count = matchCounts[rule.id] ?? 0
+                            let lastRun: String = {
+                                guard let ts = rule.lastRunAt else { return "Never run" }
+                                let when = Date(timeIntervalSince1970: ts).formatted(date: .abbreviated, time: .shortened)
+                                let moved = rule.lastRunCount.map { DesignSystem.countString($0, singular: "file") } ?? "0 files"
+                                return "Last run \(when) (\(moved))"
+                            }()
+                            Text("\(DesignSystem.countString(count, singular: "match")) · \(lastRun) · \((rule.destinationPath as NSString).abbreviatingWithTildeInPath)")
+                                .font(DesignSystem.monoFont)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
                         }
                         Spacer()
                         Button("Dry Run") { runPreview(rule) }.buttonStyle(.bordered)
@@ -869,14 +1247,24 @@ struct RulesView: View {
             }
         }
         .sheet(item: $preview) { review in
-            DoPreviewView(
-                preview: review.preview,
-                errorMessage: nil,
-                isRunning: false,
-                onRun: { executeRule(review) },
-                onCancel: { preview = nil },
-                runTitle: "Apply with Undo"
-            ).frame(width: 660)
+            VStack(alignment: .leading, spacing: 0) {
+                if review.willCreateDestination {
+                    Label("Will create folder: \((review.destination.path as NSString).abbreviatingWithTildeInPath)", systemImage: "folder.badge.plus")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 12)
+                }
+                DoPreviewView(
+                    preview: review.preview,
+                    errorMessage: nil,
+                    isRunning: false,
+                    onRun: { executeRule(review) },
+                    onCancel: { preview = nil },
+                    runTitle: review.willCreateDestination ? "Create Folder & Move" : "Apply with Undo"
+                )
+            }
+            .frame(width: 660)
         }
     }
 
@@ -961,6 +1349,40 @@ struct RulesView: View {
               let data = json.data(using: .utf8),
               let decoded = try? JSONDecoder().decode([CompiledRule].self, from: data) else { return }
         rules = decoded
+        refreshMatchCounts()
+    }
+
+    private func matchingFiles(for rule: CompiledRule) throws -> [URL] {
+        let destination = URL(fileURLWithPath: rule.destinationPath, isDirectory: true).standardizedFileURL
+        return try state.database.queue.read { db in
+            let term = rule.nameOrTextContains ?? ""
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT current_path, file_extension FROM files f
+                WHERE is_deleted = 0 AND (
+                    ? = '' OR instr(lower(file_name), lower(?)) > 0 OR EXISTS (
+                        SELECT 1 FROM chunks c WHERE c.file_id = f.id AND instr(lower(c.text_content), lower(?)) > 0
+                    )
+                ) ORDER BY current_path
+                """, arguments: [term, term, term])
+            return rows.compactMap { row in
+                let ext: String? = row["file_extension"]
+                let path: String = row["current_path"]
+                let url = URL(fileURLWithPath: path).standardizedFileURL
+                if let expected = rule.fileExtension, ext?.caseInsensitiveCompare(expected) != .orderedSame { return nil }
+                if let source = rule.sourceFolderContains,
+                   !url.deletingLastPathComponent().pathComponents.contains(where: { $0.caseInsensitiveCompare(source) == .orderedSame }) { return nil }
+                if url.deletingLastPathComponent().path == destination.path { return nil }
+                return url
+            }
+        }
+    }
+
+    private func refreshMatchCounts() {
+        var counts: [String: Int] = [:]
+        for rule in rules {
+            counts[rule.id] = (try? matchingFiles(for: rule).count) ?? 0
+        }
+        matchCounts = counts
     }
 
     private func validDestination(_ rule: CompiledRule) -> Bool {
@@ -1015,38 +1437,26 @@ struct RulesView: View {
     private func runPreview(_ rule: CompiledRule) {
         let destination = URL(fileURLWithPath: rule.destinationPath, isDirectory: true).standardizedFileURL
         var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: destination.path, isDirectory: &isDirectory), isDirectory.boolValue else {
-            statusText = "The destination folder is unavailable. Edit this rule to choose a folder."
+        let exists = FileManager.default.fileExists(atPath: destination.path, isDirectory: &isDirectory)
+        if exists && !isDirectory.boolValue {
+            statusText = "The destination path is a file, not a folder. Edit this rule to choose a folder."
             return
         }
         do {
-            let matches: [URL] = try state.database.queue.read { db in
-                let term = rule.nameOrTextContains ?? ""
-                let rows = try Row.fetchAll(db, sql: """
-                    SELECT current_path, file_extension FROM files f
-                    WHERE is_deleted = 0 AND (
-                        ? = '' OR instr(lower(file_name), lower(?)) > 0 OR EXISTS (
-                            SELECT 1 FROM chunks c WHERE c.file_id = f.id AND instr(lower(c.text_content), lower(?)) > 0
-                        )
-                    ) ORDER BY current_path
-                    """, arguments: [term, term, term])
-                return rows.compactMap { row in
-                    let ext: String? = row["file_extension"]
-                    let path: String = row["current_path"]
-                    let url = URL(fileURLWithPath: path).standardizedFileURL
-                    if let expected = rule.fileExtension, ext?.caseInsensitiveCompare(expected) != .orderedSame { return nil }
-                    if let source = rule.sourceFolderContains,
-                       !url.deletingLastPathComponent().pathComponents.contains(where: { $0.caseInsensitiveCompare(source) == .orderedSame }) { return nil }
-                    if url.deletingLastPathComponent().path == destination.path { return nil }
-                    return url
-                }
-            }
+            let matches = try matchingFiles(for: rule)
             guard !matches.isEmpty else {
                 statusText = "No indexed files match this rule."
                 return
             }
             let plan = ChorePlan.move(files: matches, destination: destination)
-            preview = RuleReview(name: rule.name, plan: plan, preview: try state.choreExecutor.preview(plan))
+            preview = RuleReview(
+                ruleID: rule.id,
+                name: rule.name,
+                destination: destination,
+                willCreateDestination: !exists,
+                plan: plan,
+                preview: try state.choreExecutor.preview(plan)
+            )
             statusText = nil
         } catch {
             statusText = "Couldn’t prepare the dry run. \(error.localizedDescription)"
@@ -1056,7 +1466,20 @@ struct RulesView: View {
     private func executeRule(_ review: RuleReview) {
         defer { preview = nil }
         do {
+            if review.willCreateDestination {
+                try FileManager.default.createDirectory(at: review.destination, withIntermediateDirectories: true)
+            }
             state.lastBatchID = try state.choreExecutor.execute(review.plan, intentDescription: "Rule: \(review.name)")
+            let nowTs = Date().timeIntervalSince1970
+            let updated = rules.map { rule -> CompiledRule in
+                guard rule.id == review.ruleID else { return rule }
+                var copy = rule
+                copy.lastRunAt = nowTs
+                copy.lastRunCount = review.preview.rows.count
+                return copy
+            }
+            persist(updated)
+            refreshMatchCounts()
             statusText = "Moved \(DesignSystem.countString(review.preview.rows.count, singular: "file")). Undo from History."
         } catch {
             statusText = "\(error.localizedDescription) Check History for any completed changes."

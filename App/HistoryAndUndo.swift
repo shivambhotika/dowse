@@ -65,25 +65,33 @@ struct HistoryView: View {
                 }
                 Spacer()
             } else {
-                List(batches, id: \.id) { batch in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(batch.intentDescription)
-                                .font(DesignSystem.bodyFont)
-                            Text("\(DesignSystem.countString(batch.entryCount, singular: "file")) · \(Self.dateFormatter.string(from: Date(timeIntervalSince1970: batch.createdAt)))")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if batch.isReverted {
-                            Text("Undone")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.tertiary)
-                        } else {
-                            Button("Undo…") {
-                                undoSheet = UndoSheetModel(id: batch.id, batchName: batch.intentDescription)
+                List {
+                    ForEach(groupedBatches, id: \.title) { group in
+                        Section(group.title) {
+                            ForEach(group.batches, id: \.id) { batch in
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(batch.intentDescription)
+                                            .font(DesignSystem.bodyFont)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Text("\(DesignSystem.countString(batch.entryCount, singular: "file")) · \(Self.timeFormatter.string(from: Date(timeIntervalSince1970: batch.createdAt)))")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if batch.isReverted {
+                                        Text("Undone")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.tertiary)
+                                    } else {
+                                        Button("Undo…") {
+                                            undoSheet = UndoSheetModel(id: batch.id, batchName: batch.intentDescription)
+                                        }
+                                        .accessibilityLabel(Text("Undo \(batch.intentDescription)"))
+                                    }
+                                }
                             }
-                            .accessibilityLabel(Text("Undo \(batch.intentDescription)"))
                         }
                     }
                 }
@@ -113,10 +121,43 @@ struct HistoryView: View {
         model.batchName
     }
 
-    static let dateFormatter: DateFormatter = {
+    private var groupedBatches: [(title: String, batches: [ActionLedger.BatchSummary])] {
+        let cal = Calendar.current
+        let now = Date()
+        var buckets: [(key: Date, title: String, batches: [ActionLedger.BatchSummary])] = []
+        for batch in batches {
+            let date = Date(timeIntervalSince1970: batch.createdAt)
+            let dayStart = cal.startOfDay(for: date)
+            let title: String
+            if cal.isDate(date, inSameDayAs: now) {
+                title = "Today"
+            } else if let yesterday = cal.date(byAdding: .day, value: -1, to: now), cal.isDate(date, inSameDayAs: yesterday) {
+                title = "Yesterday"
+            } else {
+                title = Self.dayHeaderFormatter.string(from: date)
+            }
+            if let idx = buckets.firstIndex(where: { $0.key == dayStart }) {
+                buckets[idx].batches.append(batch)
+            } else {
+                buckets.append((key: dayStart, title: title, batches: [batch]))
+            }
+        }
+        return buckets
+            .sorted { $0.key > $1.key }
+            .map { (title: $0.title, batches: $0.batches) }
+    }
+
+    static let timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .none
+        formatter.timeStyle = .short
+        return formatter
+    }()
+
+    static let dayHeaderFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateStyle = .medium
-        formatter.timeStyle = .short
+        formatter.timeStyle = .none
         return formatter
     }()
 }

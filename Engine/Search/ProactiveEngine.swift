@@ -40,7 +40,7 @@ public struct ProactiveEngine: Sendable {
     }
 
     /// Suggests smart folder moves for recent unfiled files sitting in `~/Downloads/`.
-    public func inboxTriageSuggestions(limit: Int = 20) -> [TriageSuggestion] {
+    public func inboxTriageSuggestions(limit: Int = 20, excludingIDs: Set<String> = []) -> [TriageSuggestion] {
         struct RowData: Sendable {
             let id: String; let name: String; let path: String; let category: String
         }
@@ -51,22 +51,29 @@ public struct ProactiveEngine: Sendable {
                 JOIN file_entities e ON e.file_id = f.id AND e.entity_type = 'doc_type'
                 WHERE f.is_deleted = 0
                   AND lower(f.current_path) LIKE '%/downloads/%'
+                  AND lower(f.current_path) NOT LIKE '%/.git/%'
+                  AND lower(f.current_path) NOT LIKE '%/node_modules/%'
+                  AND lower(f.current_path) NOT LIKE '%/third_party/%'
+                  AND lower(f.current_path) NOT LIKE '%/vendor/%'
                   AND e.category IN ('tax_return', 'invoice_receipt', 'bank_doc', 'id_proof', 'resume', 'contract', 'travel', 'credentials')
                 ORDER BY f.modified_at DESC
                 LIMIT ?
-                """, arguments: [limit]).map { row in
+                """, arguments: [max(limit * 2, limit)]).map { row in
                 RowData(id: row["id"], name: row["file_name"], path: row["current_path"], category: row["category"])
             }
         }) ?? []
 
-        return rows.map { r in
+        return rows
+            .filter { !excludingIDs.contains($0.id) }
+            .prefix(limit)
+            .map { r in
             let (folder, reason): (String, String) = {
                 switch r.category {
                 case "tax_return": return ("~/Documents/Finance/Tax", "Tax return sitting in Downloads")
                 case "invoice_receipt": return ("~/Documents/Finance/Receipts", "Receipt/invoice detected")
                 case "bank_doc": return ("~/Documents/Finance/Bank", "Bank document detected")
-                case "id_proof": return ("~/Documents/Essentials/ID", "ID proof should live in Essentials")
-                case "credentials": return ("~/Documents/Essentials/Recovery", "Recovery/credentials kit")
+                case "id_proof": return ("~/Documents/Identity", "ID document detected in Downloads")
+                case "credentials": return ("~/Documents/Recovery", "Recovery/credentials kit detected")
                 case "resume": return ("~/Documents/Career", "Resume/CV in Downloads")
                 case "contract": return ("~/Documents/Legal/Contracts", "Contract/agreement detected")
                 case "travel": return ("~/Documents/Travel", "Travel/ticket document detected")
@@ -99,13 +106,19 @@ public struct ProactiveEngine: Sendable {
                 LEFT JOIN file_entities m ON m.file_id = f.id AND m.entity_type = 'month'
                 WHERE f.is_deleted = 0
                   AND d.category IN ('id_proof', 'credentials', 'bank_doc', 'tax_return', 'travel', 'contract')
-                  AND lower(f.current_path) NOT LIKE '%/local-mac-brain/%'
-                  AND lower(f.current_path) NOT LIKE '%/antigravity projects/%'
+                  AND lower(f.current_path) NOT LIKE '%/.git/%'
                   AND lower(f.current_path) NOT LIKE '%/node_modules/%'
                   AND lower(f.current_path) NOT LIKE '%/third_party/%'
+                  AND lower(f.current_path) NOT LIKE '%/vendor/%'
+                  AND lower(f.current_path) NOT LIKE '%/deriveddata/%'
+                  AND lower(f.current_path) NOT LIKE '%/__pycache__/%'
+                  AND lower(f.current_path) NOT LIKE '%/.venv/%'
+                  AND lower(f.current_path) NOT LIKE '%/site-packages/%'
+                  AND lower(f.current_path) NOT LIKE '%/build/%'
+                  AND lower(f.current_path) NOT LIKE '%/dist/%'
                   AND NOT (lower(f.file_name) IN ('license', 'license.txt', 'license.md') OR lower(f.file_name) LIKE '%-license%')
                   AND lower(f.file_extension) NOT IN ('webp', 'svg', 'css', 'js', 'ts', 'py', 'swift', 'c', 'h')
-                ORDER BY (lower(f.current_path) LIKE '%/documents/essentials/%') DESC, f.modified_at DESC
+                ORDER BY f.modified_at DESC
                 LIMIT ?
                 """, arguments: [limit]).map { row in
                 RowData(
