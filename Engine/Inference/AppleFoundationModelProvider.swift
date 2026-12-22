@@ -95,9 +95,8 @@ public struct ExtractiveAnswerGenerator: AnswerGenerating, Sendable {
         )
         var picked: [(score: Int, text: String, index: Int)] = []
         for (idx, chunk) in chunks.prefix(5).enumerated() {
-            let sentences = chunk.text
-                .replacingOccurrences(of: "\n", with: " ")
-                .components(separatedBy: CharacterSet(charactersIn: ".!?"))
+            let normalized = chunk.text.replacingOccurrences(of: "\n", with: " ")
+            let sentences = AskEngine.splitSentences(normalized)
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { $0.count >= 20 }
             for sentence in sentences {
@@ -108,22 +107,30 @@ public struct ExtractiveAnswerGenerator: AnswerGenerating, Sendable {
                 )
                 let overlap = queryTerms.intersection(words).count
                 if overlap > 0 {
-                    picked.append((score: overlap, text: String(sentence.prefix(240)), index: idx + 1))
+                    picked.append((score: overlap, text: String(sentence.prefix(260)), index: idx + 1))
                 }
             }
+        }
+        func formatWithCitation(_ raw: String, index: Int) -> String {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let last = trimmed.last, ".!?".contains(last) {
+                let body = String(trimmed.dropLast()).trimmingCharacters(in: .whitespaces)
+                return "\(body) [\(index)]\(last)"
+            }
+            return "\(trimmed) [\(index)]."
         }
         if picked.isEmpty, let first = chunks.first {
             let cleaned = first.text
                 .replacingOccurrences(of: "\n", with: " ")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if !cleaned.isEmpty {
-                return "\(String(cleaned.prefix(220))). [1]"
+                return formatWithCitation(String(cleaned.prefix(240)), index: 1)
             }
         }
         let top = picked
             .sorted { $0.score > $1.score }
             .prefix(3)
-        return top.map { "\($0.text). [\($0.index)]" }.joined(separator: " ")
+        return top.map { formatWithCitation($0.text, index: $0.index) }.joined(separator: " ")
     }
 }
 

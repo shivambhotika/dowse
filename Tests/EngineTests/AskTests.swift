@@ -10,7 +10,7 @@ struct AskEngineTests {
             fileID: "file-\(index)",
             fileName: file ?? "doc\(index).pdf",
             path: "/tmp/doc\(index).pdf",
-            text: "content \(index)",
+            text: index == 1 ? "content \(index) — 12 percent growth" : "content \(index)",
             pageNumber: index,
             mediaTimestampMs: nil,
             lineStart: nil,

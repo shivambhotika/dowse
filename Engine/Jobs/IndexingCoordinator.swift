@@ -132,6 +132,35 @@ public final class IndexingCoordinator: @unchecked Sendable {
         return enqueued
     }
 
+    /// Registers and enqueues extraction for a single file without watching or scanning its parent folder.
+    @discardableResult
+    public func indexSingleFile(at url: URL) throws -> FileRecord {
+        let now = Date().timeIntervalSince1970
+        let record = try identityStore.registerFile(at: url)
+        _ = try identityStore.flagNeedsReindexIfChanged(at: url)
+        let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate?.timeIntervalSince1970) ?? now
+        _ = try jobQueue.enqueueUnique(
+            type: .indexFile,
+            payload: ["path": url.path],
+            priority: IndexingPriority.jobPriority(forPath: url.path, modifiedAt: modified, now: now)
+        )
+        return record
+    }
+
+    /// Claims and runs one queued job through the real worker path (`execute`). Returns `false` if the queue is empty.
+    @discardableResult
+    public func processNextJob() async throws -> Bool {
+        guard let job = try jobQueue.claim() else { return false }
+        do {
+            try await execute(job)
+            try jobQueue.complete(job.id)
+            return true
+        } catch {
+            try jobQueue.fail(job.id)
+            throw error
+        }
+    }
+
     /// Watcher events: paths that changed while the app was running or during the
     /// replay gap. Each existing record is flagged needs_reindex when its content
     /// actually changed, then re-queued recency-first.

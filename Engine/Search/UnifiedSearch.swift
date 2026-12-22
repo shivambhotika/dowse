@@ -349,20 +349,25 @@ public struct UnifiedSearch: Sendable {
 
     /// Returns **full** chunk passages (not 180-char snippets) from the top matching files
     /// for grounded `?` Ask across Mac, `dowse-server`, and `dowse-mcp`.
-    /// When a file matched by filename, loads its best matching chunk(s) directly from SQLite.
+    /// - Parses only explicit `kind:` / `in:` filters (never turns "today" or "last week" into file-date filters).
+    /// - Never caps globally at `ORDER BY chunk_index LIMIT 64`: queries `chunks_fts` directly
+    ///   for the best matching chunks across ALL pages (so page 91 of 100 is always found).
     public func passages(for query: String, limit: Int = 8) async throws -> [RetrievedChunk] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsed = QueryFilterParser.parseExplicitFiltersOnly(query)
+        let trimmed = parsed.freeText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         let queryTerms = UnifiedSearch.tokenize(trimmed)
-        let searchOutcome = try await search(query: trimmed, limit: max(limit, 8))
+        let searchOutcome = try await search(parsed: parsed, limit: max(limit, 8))
         let topHits = searchOutcome.hits.filter { hit in
             let lower = hit.path.lowercased()
             return !lower.contains("/dist-site/") && !lower.contains("/dist/") && !lower.contains("/public/llms")
         }
-        guard !topHits.isEmpty else { return [] }
 
-        let fileIDs = topHits.map(\.fileID)
-        let placeholders = fileIDs.map { _ in "?" }.joined(separator: ",")
+        // 1. Direct FTS5 chunk hits across the ENTIRE corpus (finds page 91 of 100!)
+        let ftsHits = (try? await hybridSearch.search(parsed: parsed, limit: limit * 2, includeVectorLeg: false).results) ?? []
+        let exactChunkIDs = ftsHits.map(\.chunkID)
+        let topFileIDs = topHits.map(\.fileID)
+
         struct ChunkRow: Sendable {
             let chunkID: String
             let fileID: String
@@ -375,36 +380,76 @@ public struct UnifiedSearch: Sendable {
             let mediaTimestampMs: Int?
         }
 
-        let chunkRows: [ChunkRow] = (try? await database.queue.read { db in
-            try Row.fetchAll(db, sql: """
-                SELECT c.id AS chunk_id, c.file_id, f.file_name, f.current_path, c.text_content,
-                       c.page_number, c.line_start, c.line_end, c.media_timestamp_ms
-                FROM chunks c
-                JOIN files f ON f.id = c.file_id
-                WHERE f.is_deleted = 0 AND c.file_id IN (\(placeholders))
-                ORDER BY c.chunk_index ASC
-                LIMIT 64
-                """, arguments: StatementArguments(fileIDs)).map { row in
-                ChunkRow(
-                    chunkID: row["chunk_id"],
-                    fileID: row["file_id"],
-                    fileName: row["file_name"],
-                    path: row["current_path"],
-                    text: row["text_content"],
-                    pageNumber: row["page_number"],
-                    lineStart: row["line_start"],
-                    lineEnd: row["line_end"],
-                    mediaTimestampMs: row["media_timestamp_ms"]
-                )
+        let fetchedRows: [ChunkRow] = (try? await database.queue.read { db in
+            var rows: [ChunkRow] = []
+            var seen = Set<String>()
+
+            // Always fetch the exact chunks that matched the FTS search first.
+            if !exactChunkIDs.isEmpty {
+                let ph = exactChunkIDs.map { _ in "?" }.joined(separator: ",")
+                let ftsRows = try Row.fetchAll(db, sql: """
+                    SELECT c.id AS chunk_id, c.file_id, f.file_name, f.current_path, c.text_content,
+                           c.page_number, c.line_start, c.line_end, c.media_timestamp_ms
+                    FROM chunks c
+                    JOIN files f ON f.id = c.file_id
+                    WHERE f.is_deleted = 0 AND c.id IN (\(ph))
+                    """, arguments: StatementArguments(exactChunkIDs))
+                for row in ftsRows {
+                    let cid: String = row["chunk_id"]
+                    if seen.insert(cid).inserted {
+                        rows.append(ChunkRow(
+                            chunkID: cid,
+                            fileID: row["file_id"],
+                            fileName: row["file_name"],
+                            path: row["current_path"],
+                            text: row["text_content"],
+                            pageNumber: row["page_number"],
+                            lineStart: row["line_start"],
+                            lineEnd: row["line_end"],
+                            mediaTimestampMs: row["media_timestamp_ms"]
+                        ))
+                    }
+                }
             }
+
+            // Backfill up to 3 chunks per top filename-matched file that had no FTS chunk hit yet.
+            for fid in topFileIDs {
+                let already = rows.contains { $0.fileID == fid }
+                if already { continue }
+                let perFile = try Row.fetchAll(db, sql: """
+                    SELECT c.id AS chunk_id, c.file_id, f.file_name, f.current_path, c.text_content,
+                           c.page_number, c.line_start, c.line_end, c.media_timestamp_ms
+                    FROM chunks c
+                    JOIN files f ON f.id = c.file_id
+                    WHERE f.is_deleted = 0 AND c.file_id = ?
+                    ORDER BY c.chunk_index ASC
+                    LIMIT 3
+                    """, arguments: [fid])
+                for row in perFile {
+                    let cid: String = row["chunk_id"]
+                    if seen.insert(cid).inserted {
+                        rows.append(ChunkRow(
+                            chunkID: cid,
+                            fileID: row["file_id"],
+                            fileName: row["file_name"],
+                            path: row["current_path"],
+                            text: row["text_content"],
+                            pageNumber: row["page_number"],
+                            lineStart: row["line_start"],
+                            lineEnd: row["line_end"],
+                            mediaTimestampMs: row["media_timestamp_ms"]
+                        ))
+                    }
+                }
+            }
+            return rows
         }) ?? []
 
-        // Rank chunks by (term hits in chunk text, then file rank from UnifiedSearch)
         var fileRank: [String: Int] = [:]
         for (idx, h) in topHits.enumerated() {
             fileRank[h.fileID] = idx
         }
-        let rankedChunks = chunkRows.sorted { a, b in
+        let rankedChunks = fetchedRows.sorted { a, b in
             let la = a.text.lowercased()
             let lb = b.text.lowercased()
             let hitsA = queryTerms.filter { la.contains($0) }.count
@@ -434,28 +479,44 @@ public struct UnifiedSearch: Sendable {
         return result
     }
 
-    private func fetchFilteredOnly(parsed: ParsedQuery, limit: Int, offset: Int) async -> [Hit] {
+    /// Paged Library browser applying the selected `SmartSpace` **before** paging
+    /// for both browsing (empty query) and full-library search.
+    public func browseLibrary(space: SmartSpace, query: String, offset: Int, limit: Int) async throws -> (hits: [Hit], hasMore: Bool) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            let fetchCount = max(limit + offset + 1, 200)
+            let outcome = try await search(query: trimmed, limit: fetchCount)
+            let filtered = outcome.hits.filter { hit in
+                space.matches(fileName: hit.fileName, ext: hit.ext, previewText: hit.snippet, modifiedAt: hit.modifiedAt)
+            }
+            let start = min(max(0, offset), filtered.count)
+            let end = min(start + limit, filtered.count)
+            return (Array(filtered[start..<end]), end < filtered.count)
+        }
+
         var clauses = ["f.is_deleted = 0"]
         var args: StatementArguments = []
-        if let kind = parsed.kindFilter?.lowercased(), kind != "all", !kind.isEmpty {
-            clauses.append("lower(COALESCE(f.file_extension, '')) = ?")
-            args += [kind]
-        }
-        if let folder = parsed.folderFilter?.lowercased(), !folder.isEmpty {
-            clauses.append("instr(lower(f.current_path), ?) > 0")
-            args += [folder]
-        }
-        if let after = parsed.modifiedAfter {
+        if let maxAgeDays = space.maxAgeDays {
+            let cutoff = Date().timeIntervalSince1970 - Double(maxAgeDays) * 86_400
             clauses.append("f.modified_at >= ?")
-            args += [after]
+            args += [cutoff]
         }
-        if let before = parsed.modifiedBefore {
-            clauses.append("f.modified_at < ?")
-            args += [before]
+        if !space.extensions.isEmpty {
+            let ph = space.extensions.map { _ in "?" }.joined(separator: ",")
+            clauses.append("lower(COALESCE(f.file_extension, '')) IN (\(ph))")
+            args += StatementArguments(space.extensions.map { $0.lowercased() })
         }
-        args += [limit, max(0, offset)]
+        if !space.keywords.isEmpty {
+            let kwClauses = space.keywords.map { _ in
+                "(instr(lower(f.file_name), lower(?)) > 0 OR EXISTS (SELECT 1 FROM chunks c WHERE c.file_id = f.id AND instr(lower(c.text_content), lower(?)) > 0))"
+            }.joined(separator: " OR ")
+            clauses.append("(\(kwClauses))")
+            for kw in space.keywords {
+                args += [kw, kw]
+            }
+        }
         let whereSQL = clauses.joined(separator: " AND ")
-        let finalArgs = args
+        let finalArgs = args + [limit + 1, max(0, offset)]
         return (try? await database.queue.read { db in
             let rows = try Row.fetchAll(db, sql: """
                 SELECT f.id, f.file_name, f.current_path, COALESCE(f.file_extension, '') AS ext,
@@ -467,7 +528,8 @@ public struct UnifiedSearch: Sendable {
                 ORDER BY f.modified_at DESC
                 LIMIT ? OFFSET ?
                 """, arguments: finalArgs)
-            return rows.map { row in
+            let hasMore = rows.count > limit
+            let hits = rows.prefix(limit).map { row in
                 Hit(
                     fileID: row["id"],
                     chunkID: row["id"],
@@ -488,6 +550,73 @@ public struct UnifiedSearch: Sendable {
                     matchRanges: []
                 )
             }
+            return (hits, hasMore)
+        }) ?? ([], false)
+    }
+
+    private func fetchFilteredOnly(parsed: ParsedQuery, limit: Int, offset: Int) async -> [Hit] {
+        var clauses = ["f.is_deleted = 0"]
+        var args: StatementArguments = []
+        let kindFilter = parsed.kindFilter?.lowercased()
+        if let folder = parsed.folderFilter?.lowercased(), !folder.isEmpty {
+            clauses.append("instr(lower(f.current_path), ?) > 0")
+            args += [folder]
+        }
+        if let after = parsed.modifiedAfter {
+            clauses.append("f.modified_at >= ?")
+            args += [after]
+        }
+        if let before = parsed.modifiedBefore {
+            clauses.append("f.modified_at < ?")
+            args += [before]
+        }
+        let sqlLimit = (kindFilter == nil || kindFilter == "all") ? limit : max((limit + offset) * 4, 200)
+        let sqlOffset = (kindFilter == nil || kindFilter == "all") ? max(0, offset) : 0
+        let whereSQL = clauses.joined(separator: " AND ")
+        let finalArgs = args + [sqlLimit, sqlOffset]
+        return (try? await database.queue.read { db in
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT f.id, f.file_name, f.current_path, COALESCE(f.file_extension, '') AS ext,
+                       f.byte_size, f.modified_at, f.is_icloud_offloaded,
+                       COALESCE((SELECT category FROM file_entities e WHERE e.file_id = f.id LIMIT 1), 'other') AS category,
+                       (SELECT substr(text_content, 1, 220) FROM chunks c WHERE c.file_id = f.id LIMIT 1) AS preview_text
+                FROM files f
+                WHERE \(whereSQL)
+                ORDER BY f.modified_at DESC
+                LIMIT ? OFFSET ?
+                """, arguments: finalArgs)
+            let mapped = rows.compactMap { row -> Hit? in
+                let name: String = row["file_name"]
+                let ext = (row["ext"] as String).lowercased()
+                if let kindFilter, kindFilter != "all", !Self.matchesKind(ext: ext, fileName: name, filter: kindFilter) {
+                    return nil
+                }
+                return Hit(
+                    fileID: row["id"],
+                    chunkID: row["id"],
+                    fileName: name,
+                    path: row["current_path"],
+                    ext: ext,
+                    byteSize: (row["byte_size"] as Int64?) ?? 0,
+                    modifiedAt: (row["modified_at"] as Double?) ?? 0,
+                    snippet: (row["preview_text"] as String?) ?? "",
+                    pageNumber: nil,
+                    lineStart: nil,
+                    mediaTimestampMs: nil,
+                    matchKind: "name",
+                    score: 100,
+                    isICloudOffloaded: ((row["is_icloud_offloaded"] as Int64?) ?? 0) != 0,
+                    category: (row["category"] as String?) ?? "other",
+                    matchedConcepts: [],
+                    matchRanges: []
+                )
+            }
+            if kindFilter == nil || kindFilter == "all" {
+                return mapped
+            }
+            let start = min(max(0, offset), mapped.count)
+            let end = min(start + limit, mapped.count)
+            return Array(mapped[start..<end])
         }) ?? []
     }
 
@@ -586,15 +715,37 @@ public struct UnifiedSearch: Sendable {
 
     public static func matchesKind(ext: String, fileName: String, filter: String) -> Bool {
         let lower = fileName.lowercased()
-        switch filter {
+        let lowerFilter = filter.lowercased()
+        switch lowerFilter {
+        case "all", "": return true
         case "pdf": return ext == "pdf"
         case "img", "images": return ["png", "jpg", "jpeg", "heic", "webp", "gif", "tiff"].contains(ext)
         case "screenshots": return lower.hasPrefix("screenshot") || lower.hasPrefix("screen shot") || lower.hasPrefix("cleanshot")
         case "doc", "docs": return ["md", "txt", "rtf", "doc", "docx", "pages", "csv", "xlsx", "xls", "key"].contains(ext)
         case "code": return ["swift", "py", "js", "ts", "tsx", "rs", "go", "c", "cpp", "h", "json", "sql", "sh", "kt"].contains(ext)
-        default: return true
+        default: return ext == lowerFilter
         }
     }
+}
+
+/// Pure, testable selection policy shared by the Command Bar and `DowseAppState`.
+/// - If the user has not moved selection, follow the new best match (index 0).
+/// - If the user moved selection, keep that file ID selected wherever it lands.
+public enum CommandBarSelection {
+    public static func resolve(
+        orderedIDs: [String],
+        previousID: String?,
+        userMovedSelection: Bool
+    ) -> (index: Int, selectedID: String?) {
+        guard !orderedIDs.isEmpty else { return (0, nil) }
+        if userMovedSelection, let previousID, let idx = orderedIDs.firstIndex(of: previousID) {
+            return (idx, previousID)
+        }
+        return (0, orderedIDs[0])
+    }
+}
+
+extension UnifiedSearch {
 
     public static func isICloudOffloaded(path: String) -> Bool {
         let url = URL(fileURLWithPath: path)

@@ -189,8 +189,9 @@ public struct HybridSearch: Sendable {
                 // Candidate sets are tiny (limit * 2 per leg), so predicates apply in
                 // memory — every filter rule stays in one auditable place.
                 if let kind = filters.kindFilter {
-                    let ext: String? = row["file_extension"]
-                    if ext?.lowercased() != kind {
+                    let fileName: String = row["file_name"]
+                    let ext = (row["file_extension"] as String?)?.lowercased() ?? (fileName as NSString).pathExtension.lowercased()
+                    if !UnifiedSearch.matchesKind(ext: ext, fileName: fileName, filter: kind) {
                         continue
                     }
                 }

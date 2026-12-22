@@ -269,6 +269,7 @@ struct CommandBarContainerView: View {
                             get: { state.selection },
                             set: { idx in
                                 state.selection = idx
+                                state.userMovedSelection = true
                                 if items.indices.contains(idx) {
                                     state.selectedFileID = items[idx].id
                                 }

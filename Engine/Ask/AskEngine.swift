@@ -250,21 +250,130 @@ public struct AskEngine: Sendable {
         return sentences
     }
 
-    /// Checks that every numeric token, date number, or currency amount in a generated sentence
-    /// actually appears in at least one of its cited passages (normalizing commas & currency symbols).
+    /// Checks that every explicit date (day/month/year together) and numeric amount
+    /// in a generated sentence actually appears in at least one of its cited passages.
+    /// - Rejects wrong month/day/year (e.g. "5 March 2027" when source says "5 January 2027").
+    /// - Accepts equivalent unambiguous formats (e.g. "2027-01-05" for "5 January 2027").
+    /// - Refuses to guess ambiguous slash/dash dates (e.g. "05/01/2027") unless verbatim in source.
     static func sentenceNumbersSupported(sentence: String, citedChunks: [RetrievedChunk]) -> Bool {
-        let numericTokens = extractNormalizedNumbers(from: sentence)
-        guard !numericTokens.isEmpty else { return true }
         let evidence = citedChunks.map { $0.fileName + " " + $0.text }.joined(separator: " ")
+        let evidenceDates = extractDateFacts(from: evidence)
+
+        // 1. Check explicit dates first (day + month + year together)
+        let sentenceDates = extractDateFacts(from: sentence)
+        for fact in sentenceDates.ambiguous {
+            if !evidence.lowercased().contains(fact.lowercased()) {
+                return false
+            }
+        }
+        let evidenceTriples = Set(evidenceDates.unambiguous)
+        if !sentenceDates.unambiguous.allSatisfy({ evidenceTriples.contains($0) }) {
+            return false
+        }
+
+        // 2. Check all remaining numeric tokens / amounts (excluding digits inside verified dates)
+        let strippedSentence = stripMatchedDates(from: sentence)
+        let numericTokens = extractNormalizedNumbers(from: strippedSentence)
+        guard !numericTokens.isEmpty else { return true }
         let evidenceNumbers = Set(extractNormalizedNumbers(from: evidence))
         return numericTokens.allSatisfy { token in
             if evidenceNumbers.contains(token) { return true }
-            // Also accept integer-stripped trailing zeros (e.g. "999.00" vs "999", "24800.50" vs "24800.5")
             if let value = Double(token) {
                 return evidenceNumbers.contains { Double($0) == value }
             }
             return false
         }
+    }
+
+    private struct DateTriple: Hashable {
+        let year: Int
+        let month: Int
+        let day: Int
+    }
+
+    private static let monthLookup: [String: Int] = [
+        "january": 1, "jan": 1, "february": 2, "feb": 2, "march": 3, "mar": 3,
+        "april": 4, "apr": 4, "may": 5, "june": 6, "jun": 6,
+        "july": 7, "jul": 7, "august": 8, "aug": 8, "september": 9, "sep": 9, "sept": 9,
+        "october": 10, "oct": 10, "november": 11, "nov": 11, "december": 12, "dec": 12
+    ]
+
+    private static let datePatterns: [String] = [
+        #"\b(\d{4})-(\d{2})-(\d{2})\b"#,
+        #"\b(\d{1,2})\s+(january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec)\s+(\d{4})\b"#,
+        #"\b(january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec)\s+(\d{1,2}),?\s+(\d{4})\b"#,
+        #"\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b"#
+    ]
+
+    private static func extractDateFacts(from text: String) -> (unambiguous: [DateTriple], ambiguous: [String]) {
+        var unambiguous: [DateTriple] = []
+        var ambiguous: [String] = []
+        let ns = text as NSString
+        let fullRange = NSRange(location: 0, length: ns.length)
+
+        // ISO: YYYY-MM-DD
+        if let re = try? NSRegularExpression(pattern: datePatterns[0]) {
+            for m in re.matches(in: text, range: fullRange) {
+                if let y = Int(ns.substring(with: m.range(at: 1))),
+                   let mo = Int(ns.substring(with: m.range(at: 2))),
+                   let d = Int(ns.substring(with: m.range(at: 3))),
+                   (1...12).contains(mo), (1...31).contains(d) {
+                    unambiguous.append(DateTriple(year: y, month: mo, day: d))
+                }
+            }
+        }
+        // D Month YYYY
+        if let re = try? NSRegularExpression(pattern: datePatterns[1], options: [.caseInsensitive]) {
+            for m in re.matches(in: text, range: fullRange) {
+                let dStr = ns.substring(with: m.range(at: 1))
+                let moStr = ns.substring(with: m.range(at: 2)).lowercased()
+                let yStr = ns.substring(with: m.range(at: 3))
+                if let d = Int(dStr), let mo = monthLookup[moStr], let y = Int(yStr) {
+                    unambiguous.append(DateTriple(year: y, month: mo, day: d))
+                }
+            }
+        }
+        // Month D, YYYY
+        if let re = try? NSRegularExpression(pattern: datePatterns[2], options: [.caseInsensitive]) {
+            for m in re.matches(in: text, range: fullRange) {
+                let moStr = ns.substring(with: m.range(at: 1)).lowercased()
+                let dStr = ns.substring(with: m.range(at: 2))
+                let yStr = ns.substring(with: m.range(at: 3))
+                if let mo = monthLookup[moStr], let d = Int(dStr), let y = Int(yStr) {
+                    unambiguous.append(DateTriple(year: y, month: mo, day: d))
+                }
+            }
+        }
+        // Slash/dash: A/B/YYYY (ambiguous when both A and B <= 12 and A != B)
+        if let re = try? NSRegularExpression(pattern: datePatterns[3]) {
+            for m in re.matches(in: text, range: fullRange) {
+                let raw = ns.substring(with: m.range)
+                if let a = Int(ns.substring(with: m.range(at: 1))),
+                   let b = Int(ns.substring(with: m.range(at: 2))),
+                   let y = Int(ns.substring(with: m.range(at: 3))) {
+                    if a <= 12 && b <= 12 && a != b {
+                        ambiguous.append(raw)
+                    } else if a > 12 && b <= 12 {
+                        unambiguous.append(DateTriple(year: y, month: b, day: a))
+                    } else if b > 12 && a <= 12 {
+                        unambiguous.append(DateTriple(year: y, month: a, day: b))
+                    } else if a == b && a <= 12 {
+                        unambiguous.append(DateTriple(year: y, month: a, day: a))
+                    }
+                }
+            }
+        }
+        return (unambiguous, ambiguous)
+    }
+
+    private static func stripMatchedDates(from text: String) -> String {
+        var result = text
+        for pattern in datePatterns {
+            if let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+                result = re.stringByReplacingMatches(in: result, range: NSRange(location: 0, length: (result as NSString).length), withTemplate: " ")
+            }
+        }
+        return result
     }
 
     private static func extractNormalizedNumbers(from text: String) -> [String] {

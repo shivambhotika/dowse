@@ -71,10 +71,8 @@ public struct SearchEngine: Sendable {
         }
         var extraFilters: [String] = []
         var extraArgs: StatementArguments = []
-        if let kind = parsed.kindFilter {
-            extraFilters.append("lower(files.file_extension) = ?")
-            extraArgs += [kind]
-        }
+        let kindFilter = parsed.kindFilter?.lowercased()
+        let sqlLimit = kindFilter == nil ? limit : max(limit * 4, 120)
         if let folder = parsed.folderFilter {
             extraFilters.append("instr(lower(files.current_path), ?) > 0")
             extraArgs += [folder.lowercased()]
@@ -89,7 +87,7 @@ public struct SearchEngine: Sendable {
         }
         filters.append(contentsOf: extraFilters)
         arguments += extraArgs
-        arguments += [limit]
+        arguments += [sqlLimit]
         let join = terms.isEmpty ? "" : "JOIN files_fts ON files.rowid = files_fts.rowid"
         let ordering = terms.isEmpty ? "files.modified_at DESC, files.file_name" : "length(files.file_name), files.file_name"
         return try database.queue.read { db in
@@ -106,8 +104,12 @@ public struct SearchEngine: Sendable {
                 """, arguments: arguments) {
                 for row in rows {
                     let id: String = row["id"]
+                    let name: String = row["file_name"]
+                    let ext = (row["file_extension"] as String?)?.lowercased() ?? (name as NSString).pathExtension.lowercased()
+                    if let kindFilter, !UnifiedSearch.matchesKind(ext: ext, fileName: name, filter: kindFilter) {
+                        continue
+                    }
                     if seen.insert(id).inserted {
-                        let name: String = row["file_name"]
                         results.append(FileSearchResult(
                             id: id,
                             fileName: name,
@@ -116,6 +118,7 @@ public struct SearchEngine: Sendable {
                             byteSize: row["byte_size"],
                             matchRanges: Self.matchRanges(in: name, terms: highlightTerms)
                         ))
+                        if results.count >= limit { break }
                     }
                 }
             }
@@ -133,7 +136,7 @@ public struct SearchEngine: Sendable {
                         likeArgs += [pat, pat]
                     }
                 }
-                likeArgs += [limit]
+                likeArgs += [sqlLimit]
                 let likeRows = try Row.fetchAll(db, sql: """
                     SELECT files.id, files.file_name, files.current_path, files.file_extension, files.byte_size
                     FROM files
@@ -143,8 +146,12 @@ public struct SearchEngine: Sendable {
                     """, arguments: likeArgs)
                 for row in likeRows {
                     let id: String = row["id"]
+                    let name: String = row["file_name"]
+                    let ext = (row["file_extension"] as String?)?.lowercased() ?? (name as NSString).pathExtension.lowercased()
+                    if let kindFilter, !UnifiedSearch.matchesKind(ext: ext, fileName: name, filter: kindFilter) {
+                        continue
+                    }
                     if seen.insert(id).inserted {
-                        let name: String = row["file_name"]
                         results.append(FileSearchResult(
                             id: id,
                             fileName: name,

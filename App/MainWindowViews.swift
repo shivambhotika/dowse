@@ -528,65 +528,26 @@ struct LibraryBrowserView: View {
     private func reload() {
         let activeSpace = spaces.first(where: { $0.id == selectedSpaceID }) ?? SmartSpace.builtIns[0]
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !query.isEmpty {
-            let unified = state.unifiedSearch
-            let limit = pageSize
-            Task {
-                let outcome = (try? await unified.search(query: query, limit: limit))?.hits ?? []
-                let filtered = outcome.compactMap { hit -> LibraryItem? in
-                    guard activeSpace.matches(fileName: hit.fileName, ext: hit.ext, previewText: hit.snippet, modifiedAt: hit.modifiedAt) else {
-                        return nil
-                    }
-                    return LibraryItem(
-                        id: hit.fileID,
-                        fileName: hit.fileName,
-                        path: hit.path,
-                        ext: hit.ext,
-                        byteSize: hit.byteSize,
-                        modifiedAt: hit.modifiedAt,
-                        previewText: hit.snippet.isEmpty ? nil : hit.snippet
-                    )
-                }
-                self.items = filtered
-                self.hasMorePages = outcome.count >= limit
-                self.selectedItem = filtered.first(where: { $0.id == self.selectedItem?.id }) ?? filtered.first
-            }
-            return
-        }
-
+        let unified = state.unifiedSearch
         let limit = pageSize
-        let loaded: [LibraryItem] = (try? state.database.queue.read { db in
-            let rows = try Row.fetchAll(db, sql: """
-                SELECT f.id, f.file_name, f.current_path, f.file_extension, f.byte_size, f.modified_at,
-                       (SELECT text_content FROM chunks c WHERE c.file_id = f.id LIMIT 1) AS preview_text
-                FROM files f
-                WHERE f.is_deleted = 0
-                ORDER BY f.modified_at DESC
-                LIMIT ?
-                """, arguments: [limit + 1])
-            return rows.compactMap { row in
-                let name: String = row["file_name"]
-                let ext: String = (row["file_extension"] as String?)?.lowercased() ?? ""
-                let preview: String? = row["preview_text"]
-                let modified: Double = row["modified_at"]
-                guard activeSpace.matches(fileName: name, ext: ext, previewText: preview, modifiedAt: modified) else {
-                    return nil
-                }
-                return LibraryItem(
-                    id: row["id"],
-                    fileName: name,
-                    path: row["current_path"],
-                    ext: ext,
-                    byteSize: row["byte_size"],
-                    modifiedAt: modified,
-                    previewText: preview.map { String($0.prefix(220)) }
+        let space = activeSpace
+        Task {
+            let page = (try? await unified.browseLibrary(space: space, query: query, offset: 0, limit: limit)) ?? (hits: [], hasMore: false)
+            let mapped = page.hits.map { hit in
+                LibraryItem(
+                    id: hit.fileID,
+                    fileName: hit.fileName,
+                    path: hit.path,
+                    ext: hit.ext,
+                    byteSize: hit.byteSize,
+                    modifiedAt: hit.modifiedAt,
+                    previewText: hit.snippet.isEmpty ? nil : hit.snippet
                 )
             }
-        }) ?? []
-        hasMorePages = loaded.count > limit
-        let page = Array(loaded.prefix(limit))
-        items = page
-        selectedItem = page.first(where: { $0.id == selectedItem?.id }) ?? page.first
+            self.items = mapped
+            self.hasMorePages = page.hasMore
+            self.selectedItem = mapped.first(where: { $0.id == self.selectedItem?.id }) ?? mapped.first
+        }
     }
 }
 

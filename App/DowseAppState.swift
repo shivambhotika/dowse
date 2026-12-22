@@ -14,6 +14,7 @@ public final class DowseAppState: ObservableObject {
     @Published var query = ""
     @Published var selection = 0
     @Published var selectedFileID: String?
+    @Published var userMovedSelection = false
     @Published var results: [FileSearchResult] = []
     @Published var hybridResults: [HybridSearch.Result] = []
     @Published var activeTokens: [FilterToken] = []
@@ -183,11 +184,11 @@ public final class DowseAppState: ObservableObject {
         }
     }
 
-    /// Indexes a single file in place without adding its parent directory to watched folders.
+    /// Indexes a single file in place (and queues text extraction for that file only)
+    /// without adding or scanning its parent directory.
     @discardableResult
     public func indexSingleFile(url: URL) -> Bool {
-        let idStore = FileIdentityStore(database: database)
-        guard let record = try? idStore.registerFile(at: url) else { return false }
+        guard let record = try? coordinator.indexSingleFile(at: url) else { return false }
         let ext = url.pathExtension.lowercased()
         let extracted = SemanticConcepts.extractEntities(
             fileName: url.lastPathComponent,
@@ -268,6 +269,7 @@ public final class DowseAppState: ObservableObject {
         choreTask?.cancel()
         selection = 0
         selectedFileID = nil
+        userMovedSelection = false
         askIsLoading = false
         askResponse = nil
         doPreview = nil
@@ -347,14 +349,14 @@ public final class DowseAppState: ObservableObject {
                         rrfScore: Double(hit.score)
                     )
                 }
-                // Stable selection: keep the same file selected by ID when improved results arrive.
-                if let previousID, let newIndex = outcome.hits.firstIndex(where: { $0.fileID == previousID }) {
-                    self.selection = newIndex
-                    self.selectedFileID = previousID
-                } else if let first = outcome.hits.first {
-                    self.selection = 0
-                    self.selectedFileID = first.fileID
-                }
+                // Stable selection over the exact ordered list using shared helper.
+                let resolved = CommandBarSelection.resolve(
+                    orderedIDs: outcome.hits.map(\.fileID),
+                    previousID: previousID,
+                    userMovedSelection: self.userMovedSelection
+                )
+                self.selection = resolved.index
+                self.selectedFileID = resolved.selectedID
             }
         }
     }
