@@ -54,13 +54,43 @@ public struct AskResponse: Sendable, Equatable {
         public var pageNumber: Int?
         public var mediaTimestampMs: Int?
         public var lineStart: Int?
+        public var passage: String = ""
+
+        public init(
+            index: Int,
+            chunkID: String,
+            fileName: String,
+            path: String,
+            pageNumber: Int? = nil,
+            mediaTimestampMs: Int? = nil,
+            lineStart: Int? = nil,
+            passage: String = ""
+        ) {
+            self.index = index
+            self.chunkID = chunkID
+            self.fileName = fileName
+            self.path = path
+            self.pageNumber = pageNumber
+            self.mediaTimestampMs = mediaTimestampMs
+            self.lineStart = lineStart
+            self.passage = passage
+        }
+    }
+
+    public struct ConflictValue: Sendable, Equatable, Identifiable {
+        public var id: String { "\(sourceIndex)-\(value)" }
+        public var value: String
+        public var fileName: String
+        public var sourceIndex: Int
     }
 
     /// A verified answer: every sentence kept carries at least one citation that
-    /// resolves to a real retrieved chunk.
+    /// resolves to a real retrieved chunk. Only cited chunks appear in `sources`.
     public struct Answer: Sendable, Equatable {
         public var sentences: [Sentence]
         public var sources: [Source]
+        public var searchedFileCount: Int = 0
+        public var conflicts: [ConflictValue] = []
     }
 
     public enum Outcome: Sendable, Equatable {
@@ -147,18 +177,43 @@ public struct AskEngine: Sendable {
             return AskResponse(outcome: .unanswerable)
         }
 
-        let sources = chunks.enumerated().map { index, chunk in
-            AskResponse.Source(
-                index: index + 1,
+        // Show ONLY cited sources in `answer.sources`, preserving their exact citation numbers.
+        let citedIndices = Set(kept.flatMap(\.citations))
+        let sources = chunks.enumerated().compactMap { index, chunk -> AskResponse.Source? in
+            let oneBased = index + 1
+            guard citedIndices.contains(oneBased) else { return nil }
+            return AskResponse.Source(
+                index: oneBased,
                 chunkID: chunk.chunkID,
                 fileName: chunk.fileName,
                 path: chunk.path,
                 pageNumber: chunk.pageNumber,
                 mediaTimestampMs: chunk.mediaTimestampMs,
-                lineStart: chunk.lineStart
+                lineStart: chunk.lineStart,
+                passage: String(chunk.text.prefix(400))
             )
         }
-        return AskResponse(outcome: .answered(AskResponse.Answer(sentences: kept, sources: sources)))
+
+        // Detect conflicting dates/amounts across distinct cited sources.
+        let conflicts = Self.detectConflicts(sources: sources)
+        return AskResponse(outcome: .answered(AskResponse.Answer(sentences: kept, sources: sources, conflicts: conflicts)))
+    }
+
+    static func detectConflicts(sources: [AskResponse.Source]) -> [AskResponse.ConflictValue] {
+        guard sources.count >= 2 else { return [] }
+        var seenDates: [(value: String, source: AskResponse.Source)] = []
+        let pattern = #"\b\d{1,2}(?:st|nd|rd|th)?\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{4}\b"#
+        guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+        for source in sources {
+            let ns = source.passage as NSString
+            if let m = re.firstMatch(in: source.passage, range: NSRange(location: 0, length: ns.length)) {
+                let value = ns.substring(with: m.range)
+                seenDates.append((value, source))
+            }
+        }
+        let distinct = Set(seenDates.map { $0.value.lowercased() })
+        guard distinct.count >= 2 else { return [] }
+        return seenDates.map { AskResponse.ConflictValue(value: $0.value, fileName: $0.source.fileName, sourceIndex: $0.source.index) }
     }
 
     static func significantTerms(in text: String) -> [String] {

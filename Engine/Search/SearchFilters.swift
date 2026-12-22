@@ -13,6 +13,20 @@ public struct ParsedQuery: Sendable, Equatable {
     public var isEmptySearch: Bool {
         freeText.trimmingCharacters(in: .whitespaces).isEmpty
     }
+
+    public init(
+        freeText: String,
+        kindFilter: String? = nil,
+        folderFilter: String? = nil,
+        modifiedAfter: TimeInterval? = nil,
+        modifiedBefore: TimeInterval? = nil
+    ) {
+        self.freeText = freeText
+        self.kindFilter = kindFilter
+        self.folderFilter = folderFilter
+        self.modifiedAfter = modifiedAfter
+        self.modifiedBefore = modifiedBefore
+    }
 }
 
 public enum QueryFilterParser {

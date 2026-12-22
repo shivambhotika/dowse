@@ -151,9 +151,11 @@ public final class CommandBarController {
 public struct FilterToken: Equatable, Identifiable {
     public let id = UUID()
     public let label: String
+    public let rawText: String
 
-    public init(label: String) {
+    public init(label: String, rawText: String = "") {
         self.label = label
+        self.rawText = rawText
     }
 }
 
@@ -163,15 +165,32 @@ public struct CommandBarRow: Identifiable, Sendable {
     public let title: String
     public let snippet: String?
     public let location: String?
+    public let fullPath: String?
+    public let reason: String?
+    public let matchCount: Int
     public let kindIcon: String
     public let kindTint: Color
     public let matchRanges: [Range<String.Index>]
 
-    public init(id: String, title: String, snippet: String?, location: String?, kindIcon: String, kindTint: Color, matchRanges: [Range<String.Index>]) {
+    public init(
+        id: String,
+        title: String,
+        snippet: String?,
+        location: String?,
+        kindIcon: String,
+        kindTint: Color,
+        matchRanges: [Range<String.Index>],
+        fullPath: String? = nil,
+        reason: String? = nil,
+        matchCount: Int = 1
+    ) {
         self.id = id
         self.title = title
         self.snippet = snippet
         self.location = location
+        self.fullPath = fullPath
+        self.reason = reason
+        self.matchCount = matchCount
         self.kindIcon = kindIcon
         self.kindTint = kindTint
         self.matchRanges = matchRanges
@@ -201,6 +220,14 @@ public struct CommandBarView: View {
     let onActions: () -> Void
     let isEmbedded: Bool
     let onTogglePreview: () -> Void
+    let answerCard: AnswerCard?
+    let onCopyAnswerCard: ((AnswerCard) -> Void)?
+    let onShowAnswerSource: ((AnswerCard) -> Void)?
+    let onRemoveToken: ((FilterToken) -> Void)?
+    let onRemoveFilters: (() -> Void)?
+    let closeSuggestions: [String]
+    let onSelectSuggestion: ((String) -> Void)?
+    @State private var revealedSensitiveValue = false
     @FocusState private var queryFocused: Bool
     @FocusState private var focusedRow: Int?
 
@@ -218,7 +245,14 @@ public struct CommandBarView: View {
         onReveal: @escaping () -> Void,
         onActions: @escaping () -> Void,
         isEmbedded: Bool = false,
-        onTogglePreview: @escaping () -> Void = {}
+        onTogglePreview: @escaping () -> Void = {},
+        answerCard: AnswerCard? = nil,
+        onCopyAnswerCard: ((AnswerCard) -> Void)? = nil,
+        onShowAnswerSource: ((AnswerCard) -> Void)? = nil,
+        onRemoveToken: ((FilterToken) -> Void)? = nil,
+        onRemoveFilters: (() -> Void)? = nil,
+        closeSuggestions: [String] = [],
+        onSelectSuggestion: ((String) -> Void)? = nil
     ) {
         _query = query
         _selection = selection
@@ -232,6 +266,13 @@ public struct CommandBarView: View {
         self.onActions = onActions
         self.isEmbedded = isEmbedded
         self.onTogglePreview = onTogglePreview
+        self.answerCard = answerCard
+        self.onCopyAnswerCard = onCopyAnswerCard
+        self.onShowAnswerSource = onShowAnswerSource
+        self.onRemoveToken = onRemoveToken
+        self.onRemoveFilters = onRemoveFilters
+        self.closeSuggestions = closeSuggestions
+        self.onSelectSuggestion = onSelectSuggestion
     }
 
     public var body: some View {
@@ -292,15 +333,30 @@ public struct CommandBarView: View {
                 .accessibilityLabel(Text("Search query"))
             Spacer()
             ForEach(tokens) { token in
-                Text(token.label)
-                    .font(DesignSystem.sectionLabelFont)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .strokeBorder(DesignSystem.hairline, lineWidth: 1)
-                    )
+                HStack(spacing: 4) {
+                    Text(token.label)
+                        .font(DesignSystem.sectionLabelFont)
+                        .foregroundStyle(DesignSystem.accentText)
+                    if let onRemoveToken {
+                        Button {
+                            onRemoveToken(token)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Remove \(token.label) filter")
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(DesignSystem.ore.opacity(0.14))
+                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(DesignSystem.ore.opacity(0.35), lineWidth: 1)
+                )
             }
         }
         .padding(.horizontal, 16)
@@ -310,60 +366,161 @@ public struct CommandBarView: View {
     // MARK: - Results
 
     private var resultsList: some View {
-        Group {
-            if groups.isEmpty {
-                VStack(alignment: .leading, spacing: 11) {
-                    if query.isEmpty {
-                        Text("Search files and their contents").font(.system(size: 15, weight: .medium))
-                        Label("?  Ask with citations", systemImage: "quote.bubble")
-                        Label(">  Preview a file chore", systemImage: "arrow.right.square")
-                    } else {
-                        Text("No matching files").font(.system(size: 15, weight: .medium))
-                        Text("Try a shorter query or remove a filter.")
-                    }
-                }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 22)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 0) {
-                            ForEach(indexedGroups, id: \.label) { group in
-                                Section {
-                                    ForEach(group.rows) { indexed in
-                                        rowView(indexed.row, selected: selection == indexed.index)
-                                            .id(indexed.index)
-                                            .contentShape(Rectangle())
-                                            .onTapGesture(count: 2) { selection = indexed.index; onSubmit() }
-                                            .onTapGesture {
-                                                selection = indexed.index
-                                                focusedRow = indexed.index
-                                            }
-                                            .focusable()
-                                            .focused($focusedRow, equals: indexed.index)
-                                            .onKeyPress(.space) {
-                                                selection = indexed.index
-                                                onTogglePreview()
-                                                return .handled
-                                            }
-                                            .onKeyPress(.return) {
-                                                selection = indexed.index
-                                                onSubmit()
-                                                return .handled
-                                            }
+        VStack(spacing: 0) {
+            if let card = answerCard, mode == .search, !query.isEmpty {
+                answerCardView(card)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 10)
+                    .padding(.bottom, 6)
+                    .onChange(of: card.value) { _, _ in revealedSensitiveValue = false }
+            }
+            Group {
+                if groups.isEmpty {
+                    VStack(alignment: .leading, spacing: 11) {
+                        if query.isEmpty {
+                            Text("Search files and their contents").font(.system(size: 15, weight: .medium))
+                            Label("?  Ask a question with sources", systemImage: "quote.bubble")
+                            Label(">  Do a file chore", systemImage: "arrow.right.square")
+                        } else {
+                            Text("No match for “\(query)”").font(.system(size: 15, weight: .medium))
+                            HStack(spacing: 8) {
+                                if !tokens.isEmpty, let onRemoveFilters {
+                                    Button("Remove filters", action: onRemoveFilters)
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                }
+                            }
+                            if !closeSuggestions.isEmpty {
+                                Text("Close filenames")
+                                    .font(DesignSystem.sectionLabelFont)
+                                    .foregroundStyle(.tertiary)
+                                    .padding(.top, 4)
+                                ForEach(closeSuggestions.prefix(2), id: \.self) { suggestion in
+                                    Button(suggestion) {
+                                        onSelectSuggestion?(suggestion)
                                     }
-                                } header: {
-                                    sectionLabel(group.label)
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(DesignSystem.accentText)
                                 }
                             }
                         }
                     }
-                    .onChange(of: selection) { _, index in proxy.scrollTo(index) }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 22)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                } else {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(spacing: 0) {
+                                ForEach(indexedGroups, id: \.label) { group in
+                                    Section {
+                                        ForEach(group.rows) { indexed in
+                                            rowView(indexed.row, selected: selection == indexed.index)
+                                                .id(indexed.index)
+                                                .contentShape(Rectangle())
+                                                .onTapGesture(count: 2) { selection = indexed.index; onSubmit() }
+                                                .onTapGesture {
+                                                    selection = indexed.index
+                                                    focusedRow = indexed.index
+                                                }
+                                                .onDrag {
+                                                    if let path = indexed.row.fullPath {
+                                                        return NSItemProvider(object: URL(fileURLWithPath: path) as NSURL)
+                                                    }
+                                                    return NSItemProvider(object: indexed.row.title as NSString)
+                                                }
+                                                .help(indexed.row.fullPath ?? indexed.row.title)
+                                                .focusable()
+                                                .focused($focusedRow, equals: indexed.index)
+                                                .onKeyPress(.space) {
+                                                    selection = indexed.index
+                                                    onTogglePreview()
+                                                    return .handled
+                                                }
+                                                .onKeyPress(.return) {
+                                                    selection = indexed.index
+                                                    onSubmit()
+                                                    return .handled
+                                                }
+                                        }
+                                    } header: {
+                                        sectionLabel(group.label)
+                                    }
+                                }
+                                if query.isEmpty {
+                                    HStack(spacing: 16) {
+                                        Text("? Ask a question")
+                                        Text("> Do a file chore")
+                                    }
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.tertiary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 12)
+                                }
+                            }
+                        }
+                        .onChange(of: selection) { _, index in proxy.scrollTo(index) }
+                    }
                 }
             }
+            .frame(maxHeight: .infinity)
         }
         .frame(maxHeight: .infinity)
+    }
+
+    private func answerCardView(_ card: AnswerCard) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(card.label)
+                    .font(DesignSystem.sectionLabelFont)
+                    .foregroundStyle(.secondary)
+                if card.isSensitive && !revealedSensitiveValue {
+                    HStack(spacing: 8) {
+                        Text("Hidden for privacy")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Button("Reveal") {
+                            revealedSensitiveValue = true
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                } else {
+                    Text(card.value)
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                }
+                let loc = card.pageNumber.map { "\(card.fileName), page \($0)" } ?? card.fileName
+                Text(loc)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+            Spacer()
+            if !card.isSensitive || revealedSensitiveValue {
+                Button("Copy") {
+                    onCopyAnswerCard?(card)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            Button("Show source") {
+                onShowAnswerSource?(card)
+            }
+            .buttonStyle(DesignSystem.OreButtonStyle())
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(DesignSystem.rowSelected)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(DesignSystem.ore.opacity(0.4), lineWidth: 1)
+        )
     }
 
     /// Groups with stable global row indices baked in, so keyboard selection maps
@@ -425,12 +582,23 @@ public struct CommandBarView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                } else if let reason = row.reason {
+                    Text(reason)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
             Spacer()
+            if row.matchCount > 1 {
+                Text("\(row.matchCount) matches")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(DesignSystem.accentText)
+                    .lineLimit(1)
+            }
             if let location = row.location {
                 Text(location)
-                    .font(DesignSystem.monoFont)
+                    .font(.system(size: 11.5))
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
             }

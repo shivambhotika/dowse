@@ -198,11 +198,14 @@ struct CommandBarContainerView: View {
         let lineStart: Int?
         let mediaTimestampMs: Int?
         let matchRanges: [Range<String.Index>]
+        let matchCount: Int
     }
 
     private var unifiedItems: [UnifiedItem] {
         var snippetByFileID: [String: HybridSearch.Result] = [:]
+        var matchCountByFileID: [String: Int] = [:]
         for hit in state.hybridResults {
+            matchCountByFileID[hit.fileID, default: 0] += 1
             if snippetByFileID[hit.fileID] == nil {
                 snippetByFileID[hit.fileID] = hit
             }
@@ -210,6 +213,7 @@ struct CommandBarContainerView: View {
         // Single ordered list preserving UnifiedSearch ranking strictly (never puts weak
         // content hits ahead of strong filename hits, nor reorders after selection runs).
         return state.results.map { hit in
+            let count = max(1, matchCountByFileID[hit.id] ?? 0)
             if let chunk = snippetByFileID[hit.id] {
                 let badge = FileKindVisuals.locationBadge(page: chunk.pageNumber, lineStart: chunk.lineStart, mediaTimestampMs: chunk.mediaTimestampMs)
                 let displaySnippet = badge.map { "[\($0)] \(chunk.snippet)" } ?? chunk.snippet
@@ -221,7 +225,8 @@ struct CommandBarContainerView: View {
                     pageNumber: chunk.pageNumber,
                     lineStart: chunk.lineStart,
                     mediaTimestampMs: chunk.mediaTimestampMs,
-                    matchRanges: hit.matchRanges
+                    matchRanges: hit.matchRanges,
+                    matchCount: count
                 )
             }
             return UnifiedItem(
@@ -232,7 +237,8 @@ struct CommandBarContainerView: View {
                 pageNumber: nil,
                 lineStart: nil,
                 mediaTimestampMs: nil,
-                matchRanges: hit.matchRanges
+                matchRanges: hit.matchRanges,
+                matchCount: count
             )
         }
     }
@@ -272,7 +278,22 @@ struct CommandBarContainerView: View {
                         onReveal: { revealSelection(items) },
                         onActions: { showingActions.toggle() },
                         isEmbedded: true,
-                        onTogglePreview: { state.showPreview.toggle() }
+                        onTogglePreview: { state.showPreview.toggle() },
+                        answerCard: state.answerCard,
+                        onCopyAnswerCard: { card in
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(card.value, forType: .string)
+                            state.showToast("Copied \(card.value)")
+                        },
+                        onShowAnswerSource: { card in
+                            if let idx = items.firstIndex(where: { $0.id == card.fileID }) {
+                                state.selection = idx
+                                state.selectedFileID = card.fileID
+                            }
+                            state.showPreview = true
+                        },
+                        onRemoveToken: { state.removeFilterToken($0) },
+                        onRemoveFilters: { state.removeAllFilters() }
                     )
                     if state.showPreview, let selected = selectedItem {
                         Divider().overlay(DesignSystem.hairline)
@@ -343,7 +364,22 @@ struct CommandBarContainerView: View {
                             onSearchFile: { fileName in
                                 state.query = fileName
                                 state.search()
-                            }
+                            },
+                            onCopyWithSources: { answer in
+                                let body = answer.sentences.map { "\($0.text) " + $0.citations.map { "[\($0)]" }.joined() }.joined(separator: " ")
+                                let sources = answer.sources.map { "[\($0.index)] \($0.fileName)" + ($0.pageNumber.map { " (p. \($0))" } ?? "") }.joined(separator: "\n")
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString("\(body)\n\nSources:\n\(sources)", forType: .string)
+                                state.showToast("Copied answer with sources")
+                            },
+                            onAskFollowUp: {
+                                modeInputFocused = true
+                            },
+                            onLimitToFile: { fileName in
+                                state.query = "? in:\(fileName) "
+                                modeInputFocused = true
+                            },
+                            searchedFileCount: state.searchableCount
                         )
                     } else {
                         DoPreviewView(
@@ -411,6 +447,15 @@ struct CommandBarContainerView: View {
                     .keyboardShortcut("m", modifiers: .command)
                 Button("Trash") { handleAction("trash") }
                     .keyboardShortcut(.delete, modifiers: .command)
+                ForEach(1...9, id: \.self) { num in
+                    Button("Open \(num)") {
+                        let idx = num - 1
+                        if items.indices.contains(idx) {
+                            NSWorkspace.shared.open(URL(fileURLWithPath: items[idx].path))
+                        }
+                    }
+                    .keyboardShortcut(KeyEquivalent(Character("\(num)")), modifiers: .command)
+                }
             }.opacity(0).accessibilityHidden(true).frame(width: 0, height: 0)
         }
         .sheet(item: $undo) { model in
@@ -475,17 +520,37 @@ struct CommandBarContainerView: View {
     }
 
     private func resultGroups(_ items: [UnifiedItem]) -> [(label: String, rows: [CommandBarRow])] {
+        if state.query.trimmingCharacters(in: .whitespaces).isEmpty && !state.openingRecents.isEmpty {
+            let recentRows = state.openingRecents.map { hit in
+                let visual = FileKindVisuals.iconAndTint(for: hit.fileName)
+                return CommandBarRow(
+                    id: hit.fileID,
+                    title: hit.fileName,
+                    snippet: nil,
+                    location: FriendlyLocation.format(path: hit.path, modifiedAt: hit.modifiedAt),
+                    kindIcon: visual.icon,
+                    kindTint: visual.tint,
+                    matchRanges: [],
+                    fullPath: hit.path
+                )
+            }
+            return [(label: "Continue", rows: recentRows)]
+        }
         guard !items.isEmpty else { return [] }
-        let rows = items.map { item in
+        let rows = items.enumerated().map { idx, item in
             let visual = FileKindVisuals.iconAndTint(for: item.fileName)
+            let reasonText: String? = idx == 0 ? (item.pageNumber.map { "Page \($0) matches \(state.query)" } ?? (item.matchRanges.isEmpty ? nil : "Filename matches \(state.query)")) : nil
             return CommandBarRow(
                 id: item.id,
                 title: item.fileName,
                 snippet: item.snippet,
-                location: abbreviatePath((item.path as NSString).deletingLastPathComponent),
+                location: FriendlyLocation.format(path: item.path, modifiedAt: 0),
                 kindIcon: visual.icon,
                 kindTint: visual.tint,
-                matchRanges: item.matchRanges
+                matchRanges: item.matchRanges,
+                fullPath: item.path,
+                reason: reasonText,
+                matchCount: item.matchCount
             )
         }
         var groups: [(label: String, rows: [CommandBarRow])] = []
@@ -493,13 +558,8 @@ struct CommandBarContainerView: View {
             groups.append((label: "Best match", rows: [first]))
         }
         let rest = Array(rows.dropFirst())
-        let screenshots = rest.filter { $0.kindIcon == "camera.viewfinder" }
-        let files = rest.filter { $0.kindIcon != "camera.viewfinder" }
-        if !files.isEmpty {
-            groups.append((label: "Files", rows: files))
-        }
-        if !screenshots.isEmpty {
-            groups.append((label: "Screenshots", rows: screenshots))
+        if !rest.isEmpty {
+            groups.append((label: "Files", rows: rest))
         }
         return groups
     }

@@ -12,8 +12,13 @@ public struct AskResultView: View {
     public let onOpenSource: (AskResponse.Source) -> Void
     public let onSearchFile: (String) -> Void
     public var onBackToSearch: (() -> Void)? = nil
+    public var onCopyWithSources: ((AskResponse.Answer) -> Void)? = nil
+    public var onAskFollowUp: (() -> Void)? = nil
+    public var onLimitToFile: ((String) -> Void)? = nil
+    public var searchedFileCount: Int = 0
 
     @State private var selectedSourceIndex = 0
+    @State private var hoveredCitationIndex: Int? = nil
 
     public init(
         isLoading: Bool,
@@ -21,7 +26,11 @@ public struct AskResultView: View {
         tierLabel: String,
         onOpenSource: @escaping (AskResponse.Source) -> Void,
         onSearchFile: @escaping (String) -> Void,
-        onBackToSearch: (() -> Void)? = nil
+        onBackToSearch: (() -> Void)? = nil,
+        onCopyWithSources: ((AskResponse.Answer) -> Void)? = nil,
+        onAskFollowUp: (() -> Void)? = nil,
+        onLimitToFile: ((String) -> Void)? = nil,
+        searchedFileCount: Int = 0
     ) {
         self.isLoading = isLoading
         self.response = response
@@ -29,6 +38,10 @@ public struct AskResultView: View {
         self.onOpenSource = onOpenSource
         self.onSearchFile = onSearchFile
         self.onBackToSearch = onBackToSearch
+        self.onCopyWithSources = onCopyWithSources
+        self.onAskFollowUp = onAskFollowUp
+        self.onLimitToFile = onLimitToFile
+        self.searchedFileCount = searchedFileCount
     }
 
     public var body: some View {
@@ -69,9 +82,43 @@ public struct AskResultView: View {
                                 }
                             }
 
-                            Spacer(minLength: 16)
+                            if !answer.conflicts.isEmpty {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Sources give different dates")
+                                        .font(DesignSystem.sectionLabelFont)
+                                        .foregroundStyle(.orange)
+                                    ForEach(answer.conflicts) { conflict in
+                                        Text("• \(conflict.value) — \(conflict.fileName) [\(conflict.sourceIndex)]")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(.primary)
+                                    }
+                                }
+                                .padding(10)
+                                .background(Color.orange.opacity(0.10))
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
 
-                            Text("Answered on this Mac (\(tierLabel)). Only sources listed were used.")
+                            HStack(spacing: 8) {
+                                if let onCopyWithSources {
+                                    Button("Copy with sources") { onCopyWithSources(answer) }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                }
+                                if let onAskFollowUp {
+                                    Button("Ask a follow-up", action: onAskFollowUp)
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                }
+                                if let onLimitToFile, let firstFile = answer.sources.first?.fileName {
+                                    Button("Limit to this file") { onLimitToFile(firstFile) }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                }
+                            }
+
+                            Spacer(minLength: 8)
+
+                            Text("Answered on this Mac (\(tierLabel)). Only cited sources listed.")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.tertiary)
                         }
@@ -136,7 +183,9 @@ public struct AskResultView: View {
                         Text("I couldn't find that.")
                             .font(DesignSystem.answerFont)
                             .foregroundStyle(.primary)
-                        Text("Nothing in your indexed files matched closely enough to answer with sources.")
+                        Text(searchedFileCount > 0
+                             ? "Searched \(DesignSystem.countString(searchedFileCount, singular: "file")). Nothing matched closely enough to answer with sources."
+                             : "Nothing in your indexed files matched closely enough to answer with sources.")
                             .font(.system(size: 14))
                             .foregroundStyle(.secondary)
                         if !closestFiles.isEmpty {
@@ -247,8 +296,9 @@ public struct AskResultView: View {
     }
 
     private func citationKeycap(index: Int, sources: [AskResponse.Source]) -> some View {
-        Button {
-            if let source = sources.first(where: { $0.index == index }) {
+        let matchedSource = sources.first(where: { $0.index == index })
+        return Button {
+            if let source = matchedSource {
                 onOpenSource(source)
             }
         } label: {
@@ -265,6 +315,27 @@ public struct AskResultView: View {
                 )
         }
         .buttonStyle(.plain)
+        .onHover { hovering in
+            hoveredCitationIndex = hovering ? index : (hoveredCitationIndex == index ? nil : hoveredCitationIndex)
+        }
+        .popover(isPresented: Binding(
+            get: { hoveredCitationIndex == index && (matchedSource?.passage.isEmpty == false) },
+            set: { if !$0 && hoveredCitationIndex == index { hoveredCitationIndex = nil } }
+        ), arrowEdge: .bottom) {
+            if let source = matchedSource {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(source.fileName)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(DesignSystem.accentText)
+                    Text(source.passage)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.primary)
+                        .lineLimit(6)
+                }
+                .padding(10)
+                .frame(width: 280, alignment: .leading)
+            }
+        }
     }
 }
 

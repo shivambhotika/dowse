@@ -26,6 +26,8 @@ public final class DowseAppState: ObservableObject {
 
     // Preview / Ask / Do state
     @Published var showPreview = false
+    @Published var answerCard: AnswerCard?
+    @Published var openingRecents: [UnifiedSearch.Hit] = []
     @Published var askIsLoading = false
     @Published var askResponse: AskResponse?
     @Published var doPlan: ChorePlan?
@@ -280,6 +282,8 @@ public final class DowseAppState: ObservableObject {
             results = []
             hybridResults = []
             activeTokens = []
+            answerCard = nil
+            loadOpeningRecents()
             return
         }
         if query.hasPrefix("?") || query.hasPrefix(">") {
@@ -296,10 +300,18 @@ public final class DowseAppState: ObservableObject {
 
         let parsed = QueryFilterParser.parse(query)
         var tokens: [FilterToken] = []
-        if let kind = parsed.kindFilter { tokens.append(FilterToken(label: "Kind: \(kind.uppercased())")) }
-        if let folder = parsed.folderFilter { tokens.append(FilterToken(label: "In: \(folder)")) }
-        if parsed.modifiedAfter != nil { tokens.append(FilterToken(label: "Recent")) }
+        if let kind = parsed.kindFilter {
+            tokens.append(FilterToken(label: "Kind: \(kind.uppercased())", rawText: "kind:\(kind)"))
+        }
+        if let folder = parsed.folderFilter {
+            tokens.append(FilterToken(label: "In: \(folder)", rawText: "in:\(folder)"))
+        }
+        if parsed.modifiedAfter != nil {
+            let phrase = ["last week", "last month", "today", "yesterday"].first { query.lowercased().contains($0) } ?? "last week"
+            tokens.append(FilterToken(label: "Recent", rawText: phrase))
+        }
         activeTokens = tokens
+        answerCard = nil
 
         choreCandidates = []
         hybridResults = []
@@ -357,8 +369,39 @@ public final class DowseAppState: ObservableObject {
                 )
                 self.selection = resolved.index
                 self.selectedFileID = resolved.selectedID
+                // Extract verified AnswerCard from full passages (never guesses).
+                if !parsed.freeText.isEmpty,
+                   let passages = try? await unified.passages(for: parsed.freeText, limit: 4),
+                   !Task.isCancelled, currentQuery == query {
+                    self.answerCard = AnswerCardExtractor.extract(query: parsed.freeText, passages: passages)
+                }
             }
         }
+    }
+
+    public func loadOpeningRecents() {
+        let unified = unifiedSearch
+        Task {
+            let all = (try? await unified.search(parsed: ParsedQuery(freeText: "", kindFilter: "all"), limit: 15).hits) ?? []
+            let safe = all.filter { !AnswerCardExtractor.isSensitiveDocument(fileName: $0.fileName, path: $0.path, category: $0.category) }
+            self.openingRecents = Array(safe.prefix(3))
+        }
+    }
+
+    public func removeFilterToken(_ token: FilterToken) {
+        if !token.rawText.isEmpty {
+            query = query
+                .replacingOccurrences(of: token.rawText, with: "", options: .caseInsensitive)
+                .replacingOccurrences(of: "  ", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        search()
+    }
+
+    public func removeAllFilters() {
+        let parsed = QueryFilterParser.parse(query)
+        query = parsed.freeText
+        search()
     }
 
     public func runAsk() {
@@ -388,9 +431,11 @@ public final class DowseAppState: ObservableObject {
         doPreview = nil
         doPlan = nil
 
-        let candidates = choreCandidates.isEmpty
-            ? (try? searchEngine.recentFiles(limit: 15).map { URL(fileURLWithPath: $0.path) }) ?? []
-            : Array(choreCandidates.prefix(25))
+        guard !choreCandidates.isEmpty else {
+            doError = "Select files from Search first, then type > followed by your chore."
+            return
+        }
+        let candidates = Array(choreCandidates.prefix(25))
 
         let planner = chorePlanner
         let executor = choreExecutor
@@ -416,13 +461,15 @@ public final class DowseAppState: ObservableObject {
     public func executeCurrentChore() {
         guard let plan = doPlan else { return }
         doIsRunning = true
-        let description = "Chore: \(plan.verb)"
+        let editor = doPreview.map { DoChoreEditor(preview: $0) }
+        let undoLabel = editor?.specificUndoLabel ?? "Undo \(plan.verb.lowercased())"
+        let description = undoLabel.replacingOccurrences(of: "Undo ", with: "")
         do {
             let batchID = try choreExecutor.execute(plan, intentDescription: description)
             lastBatchID = batchID
             doPreview = nil
             doPlan = nil
-            showToast("Done: \(plan.verb). Press ⌘Z to undo.")
+            showToast("Done. ⌘Z: \(undoLabel).")
         } catch {
             doError = "Chore failed: \(error.localizedDescription)"
         }
