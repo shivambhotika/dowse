@@ -333,6 +333,8 @@ struct LibraryBrowserView: View {
     @State private var items: [LibraryItem] = []
     @State private var selectedItem: LibraryItem?
     @State private var copiedToast = false
+    @State private var pageSize = 120
+    @State private var hasMorePages = false
 
     enum ViewMode: String, CaseIterable {
         case grid = "Grid"
@@ -419,34 +421,52 @@ struct LibraryBrowserView: View {
                                 }
                             }
                             .padding(14)
+                            if hasMorePages {
+                                Button("Load more files") {
+                                    pageSize += 120
+                                    reload()
+                                }
+                                .buttonStyle(.bordered)
+                                .padding(.bottom, 16)
+                            }
                         }
                     } else {
-                        List(items, selection: Binding(
-                            get: { selectedItem?.id },
-                            set: { id in selectedItem = items.first { $0.id == id } }
-                        )) { item in
-                            let visual = FileKindVisuals.iconAndTint(for: item.fileName)
-                            HStack(spacing: 10) {
-                                Image(systemName: visual.icon)
-                                    .foregroundStyle(visual.tint)
-                                    .frame(width: 20)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.fileName)
-                                        .font(.system(size: 13, weight: .medium))
-                                        .lineLimit(1)
-                                    Text(item.previewText ?? (item.path as NSString).deletingLastPathComponent.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
-                                        .font(.system(size: 11))
+                        VStack(spacing: 0) {
+                            List(items, selection: Binding(
+                                get: { selectedItem?.id },
+                                set: { id in selectedItem = items.first { $0.id == id } }
+                            )) { item in
+                                let visual = FileKindVisuals.iconAndTint(for: item.fileName)
+                                HStack(spacing: 10) {
+                                    Image(systemName: visual.icon)
+                                        .foregroundStyle(visual.tint)
+                                        .frame(width: 20)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.fileName)
+                                            .font(.system(size: 13, weight: .medium))
+                                            .lineLimit(1)
+                                        Text(item.previewText ?? (item.path as NSString).deletingLastPathComponent.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.tertiary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Text(ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file))
+                                        .font(DesignSystem.monoFont)
                                         .foregroundStyle(.tertiary)
-                                        .lineLimit(1)
                                 }
-                                Spacer()
-                                Text(ByteCountFormatter.string(fromByteCount: item.byteSize, countStyle: .file))
-                                    .font(DesignSystem.monoFont)
-                                    .foregroundStyle(.tertiary)
+                                .tag(item.id)
                             }
-                            .tag(item.id)
+                            .listStyle(.inset)
+                            if hasMorePages {
+                                Button("Load more files") {
+                                    pageSize += 120
+                                    reload()
+                                }
+                                .buttonStyle(.bordered)
+                                .padding(8)
+                            }
                         }
-                        .listStyle(.inset)
                     }
                 }
                 .frame(minWidth: 360)
@@ -507,7 +527,34 @@ struct LibraryBrowserView: View {
 
     private func reload() {
         let activeSpace = spaces.first(where: { $0.id == selectedSpaceID }) ?? SmartSpace.builtIns[0]
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !query.isEmpty {
+            let unified = state.unifiedSearch
+            let limit = pageSize
+            Task {
+                let outcome = (try? await unified.search(query: query, limit: limit))?.hits ?? []
+                let filtered = outcome.compactMap { hit -> LibraryItem? in
+                    guard activeSpace.matches(fileName: hit.fileName, ext: hit.ext, previewText: hit.snippet, modifiedAt: hit.modifiedAt) else {
+                        return nil
+                    }
+                    return LibraryItem(
+                        id: hit.fileID,
+                        fileName: hit.fileName,
+                        path: hit.path,
+                        ext: hit.ext,
+                        byteSize: hit.byteSize,
+                        modifiedAt: hit.modifiedAt,
+                        previewText: hit.snippet.isEmpty ? nil : hit.snippet
+                    )
+                }
+                self.items = filtered
+                self.hasMorePages = outcome.count >= limit
+                self.selectedItem = filtered.first(where: { $0.id == self.selectedItem?.id }) ?? filtered.first
+            }
+            return
+        }
+
+        let limit = pageSize
         let loaded: [LibraryItem] = (try? state.database.queue.read { db in
             let rows = try Row.fetchAll(db, sql: """
                 SELECT f.id, f.file_name, f.current_path, f.file_extension, f.byte_size, f.modified_at,
@@ -515,8 +562,8 @@ struct LibraryBrowserView: View {
                 FROM files f
                 WHERE f.is_deleted = 0
                 ORDER BY f.modified_at DESC
-                LIMIT 360
-                """)
+                LIMIT ?
+                """, arguments: [limit + 1])
             return rows.compactMap { row in
                 let name: String = row["file_name"]
                 let ext: String = (row["file_extension"] as String?)?.lowercased() ?? ""
@@ -524,11 +571,6 @@ struct LibraryBrowserView: View {
                 let modified: Double = row["modified_at"]
                 guard activeSpace.matches(fileName: name, ext: ext, previewText: preview, modifiedAt: modified) else {
                     return nil
-                }
-                if !query.isEmpty {
-                    let hitName = name.lowercased().contains(query)
-                    let hitText = preview?.lowercased().contains(query) ?? false
-                    guard hitName || hitText else { return nil }
                 }
                 return LibraryItem(
                     id: row["id"],
@@ -541,8 +583,10 @@ struct LibraryBrowserView: View {
                 )
             }
         }) ?? []
-        items = loaded
-        selectedItem = loaded.first(where: { $0.id == selectedItem?.id }) ?? loaded.first
+        hasMorePages = loaded.count > limit
+        let page = Array(loaded.prefix(limit))
+        items = page
+        selectedItem = page.first(where: { $0.id == selectedItem?.id }) ?? page.first
     }
 }
 
@@ -625,6 +669,7 @@ struct InboxView: View {
     @ObservedObject var state: DowseAppState
     @State private var isDropTargeted = false
     @State private var statusBanner: String?
+    @State private var lastSingleFileParent: URL?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -667,9 +712,19 @@ struct InboxView: View {
             }
 
             if let statusBanner {
-                Label(statusBanner, systemImage: "checkmark.circle.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.green)
+                HStack(spacing: 10) {
+                    Label(statusBanner, systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.green)
+                    if let parent = lastSingleFileParent {
+                        Button("Watch the whole folder") {
+                            state.addWatchedFolder(url: parent)
+                            lastSingleFileParent = nil
+                            self.statusBanner = "Watching \(parent.lastPathComponent)."
+                        }
+                        .controlSize(.small)
+                    }
+                }
             }
 
             VStack(alignment: .leading, spacing: 8) {
@@ -727,19 +782,27 @@ struct InboxView: View {
     }
 
     private func ingest(urls: [URL]) {
-        var added = 0
+        var addedFiles = 0
+        var addedFolders = 0
+        lastSingleFileParent = nil
         for url in urls {
             var isDir: ObjCBool = false
             if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
                 state.addWatchedFolder(url: url)
-                added += 1
+                addedFolders += 1
             } else {
-                let parent = url.deletingLastPathComponent()
-                state.addWatchedFolder(url: parent)
-                added += 1
+                if state.indexSingleFile(url: url) {
+                    addedFiles += 1
+                    lastSingleFileParent = url.deletingLastPathComponent()
+                }
             }
         }
-        statusBanner = "Queued \(DesignSystem.countString(added, singular: "location")) for local indexing."
+        if addedFiles > 0 && addedFolders == 0 {
+            statusBanner = "Added \(DesignSystem.countString(addedFiles, singular: "file")) only."
+        } else {
+            let total = addedFiles + addedFolders
+            statusBanner = "Added \(DesignSystem.countString(total, singular: "item")) for local indexing."
+        }
     }
 }
 

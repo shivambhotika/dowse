@@ -204,19 +204,26 @@ struct CommandBarContainerView: View {
         var seenPaths = Set<String>()
         var output: [UnifiedItem] = []
 
+        var rangesByPath: [String: [Range<String.Index>]] = [:]
+        var fileIDByPath: [String: String] = [:]
+        for hit in state.results {
+            if !hit.matchRanges.isEmpty { rangesByPath[hit.path] = hit.matchRanges }
+            fileIDByPath[hit.path] = hit.id
+        }
+
         for hit in state.hybridResults {
             if seenPaths.insert(hit.path).inserted {
                 let badge = FileKindVisuals.locationBadge(page: hit.pageNumber, lineStart: hit.lineStart, mediaTimestampMs: hit.mediaTimestampMs)
                 let displaySnippet = badge.map { "[\($0)] \(hit.snippet)" } ?? hit.snippet
                 output.append(UnifiedItem(
-                    id: hit.chunkID,
+                    id: hit.fileID,
                     fileName: hit.fileName,
                     path: hit.path,
                     snippet: displaySnippet,
                     pageNumber: hit.pageNumber,
                     lineStart: hit.lineStart,
                     mediaTimestampMs: hit.mediaTimestampMs,
-                    matchRanges: []
+                    matchRanges: rangesByPath[hit.path] ?? []
                 ))
             }
         }
@@ -260,7 +267,12 @@ struct CommandBarContainerView: View {
                         ),
                         selection: Binding(
                             get: { state.selection },
-                            set: { state.selection = $0 }
+                            set: { idx in
+                                state.selection = idx
+                                if items.indices.contains(idx) {
+                                    state.selectedFileID = items[idx].id
+                                }
+                            }
                         ),
                         mode: host.mode,
                         tokens: state.activeTokens,

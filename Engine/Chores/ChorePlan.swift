@@ -55,15 +55,16 @@ public struct RenamePattern: Sendable, Equatable {
         let result: String
         switch kind {
         case .findReplace(let find, let replace):
-            guard !find.isEmpty, fileName.contains(find) else {
+            guard !find.isEmpty, stem.contains(find) else {
                 return nil
             }
-            result = fileName.replacingOccurrences(of: find, with: replace)
+            let updatedStem = stem.replacingOccurrences(of: find, with: replace)
+            result = ext.isEmpty ? updatedStem : updatedStem + "." + ext
         case .addPrefix(let prefix):
             guard !prefix.isEmpty else {
                 return nil
             }
-            result = prefix + fileName
+            result = ext.isEmpty ? prefix + stem : prefix + stem + "." + ext
         case .addSuffix(let suffix):
             guard !suffix.isEmpty else {
                 return nil

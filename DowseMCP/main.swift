@@ -209,22 +209,7 @@ struct DowseMCPMain {
             guard !question.isEmpty else { return "Error: question is required." }
             MCPAuditLog.record(database: database, tool: "ask", summary: question)
             let response = try? await askEngine.ask(question: question) { q in
-                let hits = (try? await unifiedSearch.search(query: q, limit: 12).hits) ?? []
-                return Array(hits.filter { hit in
-                    let lower = hit.path.lowercased()
-                    return !lower.contains("/dist-site/") && !lower.contains("/dist/") && !lower.contains("/public/llms")
-                }.prefix(8)).map { hit in
-                    RetrievedChunk(
-                        chunkID: hit.chunkID,
-                        fileID: hit.fileID,
-                        fileName: hit.fileName,
-                        path: hit.path,
-                        text: hit.snippet.isEmpty ? "Matched filename: \(hit.fileName)" : hit.snippet,
-                        pageNumber: hit.pageNumber,
-                        mediaTimestampMs: hit.mediaTimestampMs,
-                        lineStart: hit.lineStart
-                    )
-                }
+                (try? await unifiedSearch.passages(for: q, limit: 8)) ?? []
             }
             guard let response else { return "Could not complete ask query." }
             switch response.outcome {

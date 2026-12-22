@@ -17,7 +17,8 @@ public struct RuleBasedChorePlanner: ChorePlanning {
     public init() {}
 
     public func plan(request: String, candidateFiles: [URL]) async throws -> ChorePlan? {
-        let text = request.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let original = request.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = original.lowercased()
         guard !text.isEmpty, !candidateFiles.isEmpty else {
             return nil
         }
@@ -34,7 +35,7 @@ public struct RuleBasedChorePlanner: ChorePlanning {
         if let plan = parseCompress(text, files: candidateFiles) {
             return plan
         }
-        if let plan = parseRename(text, files: candidateFiles) {
+        if let plan = parseRename(original: original, lower: text, files: candidateFiles) {
             return plan
         }
         if let plan = parseMove(text, files: candidateFiles) {
@@ -99,7 +100,7 @@ public struct RuleBasedChorePlanner: ChorePlanning {
         }
         // "compress to 50%" or default 60% — a visible size win without obvious artifacts.
         var quality = 60
-        if let percentMatch = text.range(of: #"(\\d{1,2})\s*%"#, options: .regularExpression) {
+        if let percentMatch = text.range(of: #"(\d{1,3})\s*%"#, options: .regularExpression) {
             let digits = text[percentMatch].dropLast().trimmingCharacters(in: .whitespaces)
             if let value = Int(digits), (10...95).contains(value) {
                 quality = value
@@ -109,15 +110,16 @@ public struct RuleBasedChorePlanner: ChorePlanning {
         return .compressImages(files: images, qualityPercent: quality, outputDirectory: outputDir)
     }
 
-    private func parseRename(_ text: String, files: [URL]) -> ChorePlan? {
+    private func parseRename(original: String, lower text: String, files: [URL]) -> ChorePlan? {
         guard text.contains("rename") || text.contains("prefix") || text.contains("suffix") else {
             return nil
         }
-        // "rename X to Y" pattern: find-replace across names.
-        if let range = text.range(of: #"rename\s+(.+?)\s+to\s+(.+)$"#, options: .regularExpression) {
-            let matched = String(text[range])
-            let parts = matched.components(separatedBy: .whitespaces)
-            if let toIndex = parts.lastIndex(of: "to"), toIndex > 1, toIndex < parts.count - 1 {
+        // "rename X to Y" pattern: preserve the user's capitalization from `original`.
+        if let range = original.range(of: #"rename\s+(.+?)\s+to\s+(.+)$"#, options: [.regularExpression, .caseInsensitive]) {
+            let matched = String(original[range])
+            let parts = matched.components(separatedBy: .whitespaces).filter { !$0.isEmpty }
+            if let toIndex = parts.lastIndex(where: { $0.caseInsensitiveCompare("to") == .orderedSame }),
+               toIndex > 1, toIndex < parts.count - 1 {
                 let find = parts[1..<toIndex].joined(separator: " ")
                 let replace = parts[(toIndex + 1)...].joined(separator: " ")
                 if !find.isEmpty {
@@ -126,14 +128,18 @@ public struct RuleBasedChorePlanner: ChorePlanning {
             }
         }
         // "prefix with X" / "add prefix X"
-        if let range = text.range(of: #"prefix\s+(?:with\s+)?[\"']?([^\"']+?)[\"']?$"#, options: .regularExpression) {
-            let prefix = String(text[range]).replacingOccurrences(of: #"^prefix\s+(?:with\s+)?"#, with: "", options: .regularExpression).trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+        if let range = original.range(of: #"prefix\s+(?:with\s+)?[\"']?([^\"']+?)[\"']?$"#, options: [.regularExpression, .caseInsensitive]) {
+            let prefix = String(original[range])
+                .replacingOccurrences(of: #"^prefix\s+(?:with\s+)?"#, with: "", options: [.regularExpression, .caseInsensitive])
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
             if !prefix.isEmpty {
                 return .rename(files: files, pattern: RenamePattern(kind: .addPrefix(prefix)))
             }
         }
-        if let range = text.range(of: #"suffix\s+(?:with\s+)?[\"']?([^\"']+?)[\"']?$"#, options: .regularExpression) {
-            let suffix = String(text[range]).replacingOccurrences(of: #"^suffix\s+(?:with\s+)?"#, with: "", options: .regularExpression).trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+        if let range = original.range(of: #"suffix\s+(?:with\s+)?[\"']?([^\"']+?)[\"']?$"#, options: [.regularExpression, .caseInsensitive]) {
+            let suffix = String(original[range])
+                .replacingOccurrences(of: #"^suffix\s+(?:with\s+)?"#, with: "", options: [.regularExpression, .caseInsensitive])
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
             if !suffix.isEmpty {
                 return .rename(files: files, pattern: RenamePattern(kind: .addSuffix(suffix)))
             }

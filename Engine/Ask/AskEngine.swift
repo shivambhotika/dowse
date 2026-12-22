@@ -135,11 +135,12 @@ public struct AskEngine: Sendable {
             let citations = Self.citationIndices(in: sentence)
             // Verification: every citation must map to a chunk that was actually
             // retrieved. Invented citations drop the sentence exactly like missing ones.
-            let valid = citations.filter { $0 >= 1 && $0 <= chunks.count }
-            if !valid.isEmpty {
-                let text = Self.stripCitations(from: sentence)
-                kept.append(AskResponse.Sentence(text: text, citations: Array(Set(valid)).sorted()))
-            }
+            let valid = Array(Set(citations.filter { $0 >= 1 && $0 <= chunks.count })).sorted()
+            guard !valid.isEmpty else { continue }
+            let text = Self.stripCitations(from: sentence)
+            let citedChunks = valid.map { chunks[$0 - 1] }
+            guard Self.sentenceNumbersSupported(sentence: text, citedChunks: citedChunks) else { continue }
+            kept.append(AskResponse.Sentence(text: text, citations: valid))
         }
 
         guard !kept.isEmpty else {
@@ -179,19 +180,62 @@ public struct AskEngine: Sendable {
         return Double(hits) / Double(terms.count)
     }
 
-    /// Sentence splitting that respects citation brackets: [n] never ends a sentence.
+    /// Sentence splitting that respects citation brackets, decimal amounts (`$1,234.50`),
+    /// common abbreviations (`Dr.`, `Mr.`, `p.`, `e.g.`, `i.e.`, `vs.`), and filenames (`Lease.pdf`).
     static func splitSentences(_ text: String) -> [String] {
+        let chars = Array(text)
         var sentences: [String] = []
         var current = ""
         var bracketDepth = 0
-        for character in text {
+        let abbreviations: Set<String> = [
+            "dr", "mr", "mrs", "ms", "prof", "sr", "jr", "st", "vs", "no", "inc", "ltd",
+            "co", "corp", "p", "pp", "vol", "fig", "sec", "art", "approx", "est", "e.g", "i.e"
+        ]
+        let fileExtensions: Set<String> = [
+            "pdf", "txt", "md", "doc", "docx", "xls", "xlsx", "csv", "png", "jpg", "jpeg",
+            "heic", "webp", "gif", "swift", "py", "js", "ts", "json", "m4a", "mp3", "mp4", "mov", "zip"
+        ]
+
+        func shouldSplitAtPeriod(at index: Int) -> Bool {
+            let prev = index > 0 ? chars[index - 1] : " "
+            let next = index + 1 < chars.count ? chars[index + 1] : " "
+            // Decimal / version number: digit.digit (e.g. 1,234.50 or 1.3.0)
+            if prev.isNumber && next.isNumber { return false }
+            // Look at the word immediately before the dot
+            var start = index - 1
+            while start >= 0 && (chars[start].isLetter || chars[start].isNumber || chars[start] == ".") {
+                start -= 1
+            }
+            let wordBefore = String(chars[(start + 1)..<index]).lowercased()
+            if abbreviations.contains(wordBefore) { return false }
+            // Filename dot: `Lease.pdf` where the token immediately following the dot is a file extension
+            if next.isLetter {
+                var end = index + 1
+                while end < chars.count && chars[end].isLetter {
+                    end += 1
+                }
+                let extAfter = String(chars[(index + 1)..<end]).lowercased()
+                if fileExtensions.contains(extAfter) { return false }
+            }
+            // Single uppercase initial followed by space (e.g. "J. Smith")
+            if wordBefore.count == 1 && prev.isUppercase && next.isWhitespace { return false }
+            // Next non-space character should be whitespace/end-of-string (or punctuation)
+            if !next.isWhitespace && index + 1 < chars.count && next != "\"" && next != ")" && next != "]" {
+                return false
+            }
+            return true
+        }
+
+        for i in 0..<chars.count {
+            let character = chars[i]
             if character == "[" {
                 bracketDepth += 1
             } else if character == "]" {
                 bracketDepth = max(0, bracketDepth - 1)
             }
             current.append(character)
-            if (character == "." || character == "!" || character == "?") && bracketDepth == 0 {
+            let isTerminator = (character == "!" || character == "?") || (character == "." && shouldSplitAtPeriod(at: i))
+            if isTerminator && bracketDepth == 0 {
                 let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
                     sentences.append(trimmed)
@@ -204,6 +248,34 @@ public struct AskEngine: Sendable {
             sentences.append(trailing)
         }
         return sentences
+    }
+
+    /// Checks that every numeric token, date number, or currency amount in a generated sentence
+    /// actually appears in at least one of its cited passages (normalizing commas & currency symbols).
+    static func sentenceNumbersSupported(sentence: String, citedChunks: [RetrievedChunk]) -> Bool {
+        let numericTokens = extractNormalizedNumbers(from: sentence)
+        guard !numericTokens.isEmpty else { return true }
+        let evidence = citedChunks.map { $0.fileName + " " + $0.text }.joined(separator: " ")
+        let evidenceNumbers = Set(extractNormalizedNumbers(from: evidence))
+        return numericTokens.allSatisfy { token in
+            if evidenceNumbers.contains(token) { return true }
+            // Also accept integer-stripped trailing zeros (e.g. "999.00" vs "999", "24800.50" vs "24800.5")
+            if let value = Double(token) {
+                return evidenceNumbers.contains { Double($0) == value }
+            }
+            return false
+        }
+    }
+
+    private static func extractNormalizedNumbers(from text: String) -> [String] {
+        // Match amounts/numbers with optional commas and decimals, ignoring stray punctuation
+        let pattern = #"\d[\d,]*(?:\.\d+)?"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let ns = text as NSString
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        return matches.map { match in
+            ns.substring(with: match.range).replacingOccurrences(of: ",", with: "")
+        }
     }
 
     static func citationIndices(in sentence: String) -> [Int] {

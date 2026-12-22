@@ -313,17 +313,7 @@ final class CompanionServer: @unchecked Sendable {
             }
             let start = Date()
             let response = try? await askEngine.ask(question: question) { q in
-                let hits = (try? await self.unifiedSearch.search(query: q, limit: 12).hits) ?? []
-                var chunks: [RetrievedChunk] = []
-                for hit in hits {
-                    let lowerPath = hit.path.lowercased()
-                    if lowerPath.contains("/dist-site/") || lowerPath.contains("/dist/") || lowerPath.contains("/public/llms") {
-                        continue
-                    }
-                    let text = hit.snippet.isEmpty ? "Matched filename: \(hit.fileName)" : hit.snippet
-                    chunks.append(RetrievedChunk(chunkID: hit.chunkID, fileID: hit.fileID, fileName: hit.fileName, path: hit.path, text: text, pageNumber: hit.pageNumber, mediaTimestampMs: hit.mediaTimestampMs, lineStart: hit.lineStart))
-                }
-                return Array(chunks.prefix(8))
+                (try? await self.unifiedSearch.passages(for: q, limit: 8)) ?? []
             }
             let latencyMs = Date().timeIntervalSince(start) * 1000
             guard let response else {

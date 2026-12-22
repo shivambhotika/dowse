@@ -13,6 +13,7 @@ import DesignSystem
 public final class DowseAppState: ObservableObject {
     @Published var query = ""
     @Published var selection = 0
+    @Published var selectedFileID: String?
     @Published var results: [FileSearchResult] = []
     @Published var hybridResults: [HybridSearch.Result] = []
     @Published var activeTokens: [FilterToken] = []
@@ -182,6 +183,32 @@ public final class DowseAppState: ObservableObject {
         }
     }
 
+    /// Indexes a single file in place without adding its parent directory to watched folders.
+    @discardableResult
+    public func indexSingleFile(url: URL) -> Bool {
+        let idStore = FileIdentityStore(database: database)
+        guard let record = try? idStore.registerFile(at: url) else { return false }
+        let ext = url.pathExtension.lowercased()
+        let extracted = SemanticConcepts.extractEntities(
+            fileName: url.lastPathComponent,
+            path: url.path,
+            ext: ext,
+            modifiedAt: Date().timeIntervalSince1970
+        )
+        let now = Date().timeIntervalSince1970
+        try? database.write { db in
+            for entity in extracted.entities {
+                try db.execute(sql: """
+                    INSERT OR IGNORE INTO file_entities (file_id, category, entity_type, entity_value, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """, arguments: [record.id, extracted.category.rawValue, entity.type, entity.value, now])
+            }
+        }
+        refreshStatus()
+        showToast("Added \(url.lastPathComponent)")
+        return true
+    }
+
     public func removeWatchedFolder(id: String) {
         try? bookmarkStore.removeFolder(id: id)
         reloadFolders()
@@ -240,6 +267,7 @@ public final class DowseAppState: ObservableObject {
         askTask?.cancel()
         choreTask?.cancel()
         selection = 0
+        selectedFileID = nil
         askIsLoading = false
         askResponse = nil
         doPreview = nil
@@ -284,13 +312,16 @@ public final class DowseAppState: ObservableObject {
             if sa != sb { return sa > sb }
             return a.fileName.count < b.fileName.count
         }
+        if let first = results.first {
+            selectedFileID = first.id
+        }
 
         let currentQuery = query
-        let kindFilter = parsed.kindFilter ?? "all"
         let unified = unifiedSearch
         searchTask = Task {
-            if let outcome = try? await unified.search(query: parsed.freeText.isEmpty ? currentQuery : parsed.freeText, kindFilter: kindFilter, limit: 24),
+            if let outcome = try? await unified.search(parsed: parsed, limit: 24),
                !Task.isCancelled, currentQuery == query {
+                let previousID = self.selectedFileID
                 self.results = outcome.hits.map { hit in
                     FileSearchResult(
                         id: hit.fileID,
@@ -298,7 +329,7 @@ public final class DowseAppState: ObservableObject {
                         path: hit.path,
                         fileExtension: hit.ext.isEmpty ? nil : hit.ext,
                         byteSize: hit.byteSize,
-                        matchRanges: []
+                        matchRanges: hit.matchRanges
                     )
                 }
                 self.hybridResults = outcome.hits.compactMap { hit in
@@ -316,6 +347,14 @@ public final class DowseAppState: ObservableObject {
                         rrfScore: Double(hit.score)
                     )
                 }
+                // Stable selection: keep the same file selected by ID when improved results arrive.
+                if let previousID, let newIndex = outcome.hits.firstIndex(where: { $0.fileID == previousID }) {
+                    self.selection = newIndex
+                    self.selectedFileID = previousID
+                } else if let first = outcome.hits.first {
+                    self.selection = 0
+                    self.selectedFileID = first.fileID
+                }
             }
         }
     }
@@ -331,22 +370,7 @@ public final class DowseAppState: ObservableObject {
         askTask?.cancel()
         askTask = Task {
             let response = try? await engine.ask(question: question) { q in
-                let hits = (try? await unified.search(query: q, limit: 12).hits) ?? []
-                return Array(hits.filter { hit in
-                    let lower = hit.path.lowercased()
-                    return !lower.contains("/dist-site/") && !lower.contains("/dist/") && !lower.contains("/public/llms")
-                }.prefix(8)).map { hit in
-                    RetrievedChunk(
-                        chunkID: hit.chunkID,
-                        fileID: hit.fileID,
-                        fileName: hit.fileName,
-                        path: hit.path,
-                        text: hit.snippet.isEmpty ? "Matched filename: \(hit.fileName)" : hit.snippet,
-                        pageNumber: hit.pageNumber,
-                        mediaTimestampMs: hit.mediaTimestampMs,
-                        lineStart: hit.lineStart
-                    )
-                }
+                (try? await unified.passages(for: q, limit: 8)) ?? []
             }
             guard !Task.isCancelled else { return }
             self.askResponse = response ?? AskResponse(outcome: .abstained(closestFiles: []))
