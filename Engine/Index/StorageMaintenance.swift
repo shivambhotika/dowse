@@ -88,6 +88,19 @@ public struct StorageMaintenance: Sendable {
         )
     }
 
+    /// Returns `true` strictly when `candidate` is NOT a symlink itself and its
+    /// symlink-resolved canonical path resides strictly inside `root`'s canonical path.
+    private static func isSafelyInside(_ candidate: URL, root: URL) -> Bool {
+        let vals = try? candidate.resourceValues(forKeys: [.isSymbolicLinkKey])
+        if vals?.isSymbolicLink == true {
+            return false
+        }
+        let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL.path
+        let resolvedCandidate = candidate.resolvingSymlinksInPath().standardizedFileURL.path
+        let prefix = resolvedRoot.hasSuffix("/") ? resolvedRoot : resolvedRoot + "/"
+        return resolvedCandidate.hasPrefix(prefix)
+    }
+
     private func expireOldSnapshots(olderThanDays days: Double, now: Date, bytesReclaimed: inout Int64) -> Int {
         let fm = FileManager.default
         guard fm.fileExists(atPath: snapshotRoot.path) else { return 0 }
@@ -95,13 +108,15 @@ public struct StorageMaintenance: Sendable {
         var removed = 0
         guard let enumerator = fm.enumerator(
             at: snapshotRoot,
-            includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey],
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey],
             options: [.skipsHiddenFiles]
         ) else { return 0 }
 
         for case let url as URL in enumerator {
-            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey]),
+            guard Self.isSafelyInside(url, root: snapshotRoot),
+                  let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey]),
                   values.isRegularFile == true,
+                  values.isSymbolicLink != true,
                   let mtime = values.contentModificationDate?.timeIntervalSince1970,
                   mtime < cutoff else { continue }
             let size = Int64(values.fileSize ?? 0)
@@ -122,13 +137,15 @@ public struct StorageMaintenance: Sendable {
 
         guard let enumerator = fm.enumerator(
             at: thumbnailRoot,
-            includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey],
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey],
             options: [.skipsHiddenFiles]
         ) else { return 0 }
 
         for case let url as URL in enumerator {
-            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey]),
-                  values.isRegularFile == true else { continue }
+            guard Self.isSafelyInside(url, root: thumbnailRoot),
+                  let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey]),
+                  values.isRegularFile == true,
+                  values.isSymbolicLink != true else { continue }
             let size = Int64(values.fileSize ?? 0)
             let mtime = values.contentModificationDate?.timeIntervalSince1970 ?? 0
             entries.append(Entry(url: url, size: size, mtime: mtime))

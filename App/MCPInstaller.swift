@@ -46,8 +46,35 @@ public enum MCPInstaller {
         """
     }
 
+    public enum InstallError: LocalizedError, Equatable {
+        case unreadableConfig(String)
+        case invalidJSON(String)
+        case unexpectedRootType(String)
+        case unexpectedMCPServersType(String)
+
+        public var errorDescription: String? {
+            switch self {
+            case .unreadableConfig(let path):
+                return "Could not read existing config at \(path). Nothing was changed."
+            case .invalidJSON(let path):
+                return "Existing config at \(path) is not valid JSON. Nothing was changed."
+            case .unexpectedRootType(let path):
+                return "Existing config at \(path) must be a JSON object. Nothing was changed."
+            case .unexpectedMCPServersType(let path):
+                return "The 'mcpServers' entry in \(path) has an unexpected type. Nothing was changed."
+            }
+        }
+    }
+
     public static func install(for client: Client) throws -> URL {
-        let url = client.configURL
+        try install(to: client.configURL, binaryPath: serverBinaryPath())
+    }
+
+    /// Safely merges the `dowse` server entry into `url`, preserving every unrelated setting.
+    /// - If `url` exists and cannot be read/parsed or `mcpServers` is not an object, throws without modifying `url`.
+    /// - For valid existing files, writes a `.bak` backup beside `url` before the atomic write.
+    @discardableResult
+    public static func install(to url: URL, binaryPath: String = serverBinaryPath()) throws -> URL {
         let fm = FileManager.default
         let dir = url.deletingLastPathComponent()
         if !fm.fileExists(atPath: dir.path) {
@@ -55,15 +82,38 @@ public enum MCPInstaller {
         }
 
         var root: [String: Any] = [:]
-        if let existing = fm.contents(atPath: url.path),
-           let parsed = try? JSONSerialization.jsonObject(with: existing) as? [String: Any] {
-            root = parsed
+        var existingData: Data?
+        if fm.fileExists(atPath: url.path) {
+            guard let data = fm.contents(atPath: url.path) else {
+                throw InstallError.unreadableConfig(url.path)
+            }
+            let parsedAny: Any
+            do {
+                parsedAny = try JSONSerialization.jsonObject(with: data)
+            } catch {
+                throw InstallError.invalidJSON(url.path)
+            }
+            guard let parsedObject = parsedAny as? [String: Any] else {
+                throw InstallError.unexpectedRootType(url.path)
+            }
+            if let existingServers = parsedObject["mcpServers"], !(existingServers is [String: Any]) {
+                throw InstallError.unexpectedMCPServersType(url.path)
+            }
+            root = parsedObject
+            existingData = data
         }
+
         var servers = (root["mcpServers"] as? [String: Any]) ?? [:]
-        servers["dowse"] = ["command": serverBinaryPath()]
+        servers["dowse"] = ["command": binaryPath]
         root["mcpServers"] = servers
 
         let encoded = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+
+        // Save backup beside original before atomic overwrite.
+        if let existingData {
+            let backupURL = url.appendingPathExtension("bak")
+            try existingData.write(to: backupURL, options: .atomic)
+        }
         try encoded.write(to: url, options: .atomic)
         return url
     }

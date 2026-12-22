@@ -258,17 +258,33 @@ public struct AskEngine: Sendable {
     static func sentenceNumbersSupported(sentence: String, citedChunks: [RetrievedChunk]) -> Bool {
         let evidence = citedChunks.map { $0.fileName + " " + $0.text }.joined(separator: " ")
         let evidenceDates = extractDateFacts(from: evidence)
+        let evidenceTriples = Set(evidenceDates.unambiguous)
+        let evidenceDayMonths = Set(evidenceDates.dayMonths)
+        let evidenceMonthYears = Set(evidenceDates.monthYears)
 
-        // 1. Check explicit dates first (day + month + year together)
+        // 1. Check explicit dates first (full AND partial dates, never cross-combining!)
         let sentenceDates = extractDateFacts(from: sentence)
         for fact in sentenceDates.ambiguous {
             if !evidence.lowercased().contains(fact.lowercased()) {
                 return false
             }
         }
-        let evidenceTriples = Set(evidenceDates.unambiguous)
         if !sentenceDates.unambiguous.allSatisfy({ evidenceTriples.contains($0) }) {
             return false
+        }
+        // Each partial Day+Month ("5 January", "Jan 5", "July 31") must match an exact
+        // partial date OR a single full date in evidence (never cross-combined).
+        for dm in sentenceDates.dayMonths {
+            if !evidenceDayMonths.contains(dm) && !evidenceTriples.contains(where: { $0.day == dm.day && $0.month == dm.month }) {
+                return false
+            }
+        }
+        // Each partial Month+Year ("January 2027") must match an exact partial date OR
+        // a single full date in evidence (never cross-combined).
+        for my in sentenceDates.monthYears {
+            if !evidenceMonthYears.contains(my) && !evidenceTriples.contains(where: { $0.month == my.month && $0.year == my.year }) {
+                return false
+            }
         }
 
         // 2. Check all remaining numeric tokens / amounts (excluding digits inside verified dates)
@@ -291,6 +307,23 @@ public struct AskEngine: Sendable {
         let day: Int
     }
 
+    private struct DayMonth: Hashable {
+        let day: Int
+        let month: Int
+    }
+
+    private struct MonthYear: Hashable {
+        let month: Int
+        let year: Int
+    }
+
+    private struct ExtractedDates {
+        var unambiguous: [DateTriple] = []
+        var dayMonths: [DayMonth] = []
+        var monthYears: [MonthYear] = []
+        var ambiguous: [String] = []
+    }
+
     private static let monthLookup: [String: Int] = [
         "january": 1, "jan": 1, "february": 2, "feb": 2, "march": 3, "mar": 3,
         "april": 4, "apr": 4, "may": 5, "june": 6, "jun": 6,
@@ -298,72 +331,99 @@ public struct AskEngine: Sendable {
         "october": 10, "oct": 10, "november": 11, "nov": 11, "december": 12, "dec": 12
     ]
 
+    private static let monthAlternation = "january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec"
+
     private static let datePatterns: [String] = [
         #"\b(\d{4})-(\d{2})-(\d{2})\b"#,
-        #"\b(\d{1,2})\s+(january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec)\s+(\d{4})\b"#,
-        #"\b(january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec)\s+(\d{1,2}),?\s+(\d{4})\b"#,
-        #"\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b"#
+        #"\b(\d{1,2})(?:st|nd|rd|th)?\s+(\#(monthAlternation))\s+(\d{4})\b"#,
+        #"\b(\#(monthAlternation))\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b"#,
+        #"\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b"#,
+        #"\b(\d{1,2})(?:st|nd|rd|th)?\s+(\#(monthAlternation))\b"#,
+        #"\b(\#(monthAlternation))\s+(\d{1,2})(?:st|nd|rd|th)?\b"#,
+        #"\b(\#(monthAlternation))\s+(\d{4})\b"#
     ]
 
-    private static func extractDateFacts(from text: String) -> (unambiguous: [DateTriple], ambiguous: [String]) {
-        var unambiguous: [DateTriple] = []
-        var ambiguous: [String] = []
-        let ns = text as NSString
-        let fullRange = NSRange(location: 0, length: ns.length)
+    private static func extractDateFacts(from text: String) -> ExtractedDates {
+        var out = ExtractedDates()
+        // Consume full dates first so partial regexes never re-match fragments of a full date!
+        var remainder = text
 
-        // ISO: YYYY-MM-DD
-        if let re = try? NSRegularExpression(pattern: datePatterns[0]) {
-            for m in re.matches(in: text, range: fullRange) {
-                if let y = Int(ns.substring(with: m.range(at: 1))),
-                   let mo = Int(ns.substring(with: m.range(at: 2))),
-                   let d = Int(ns.substring(with: m.range(at: 3))),
-                   (1...12).contains(mo), (1...31).contains(d) {
-                    unambiguous.append(DateTriple(year: y, month: mo, day: d))
+        func consume(_ pattern: String, options: NSRegularExpression.Options = [.caseInsensitive], handler: (NSTextCheckingResult, NSString) -> Void) {
+            guard let re = try? NSRegularExpression(pattern: pattern, options: options) else { return }
+            let ns = remainder as NSString
+            let matches = re.matches(in: remainder, range: NSRange(location: 0, length: ns.length))
+            for m in matches {
+                handler(m, ns)
+            }
+            remainder = re.stringByReplacingMatches(in: remainder, range: NSRange(location: 0, length: (remainder as NSString).length), withTemplate: " ")
+        }
+
+        // 1. ISO YYYY-MM-DD
+        consume(datePatterns[0]) { m, ns in
+            if let y = Int(ns.substring(with: m.range(at: 1))),
+               let mo = Int(ns.substring(with: m.range(at: 2))),
+               let d = Int(ns.substring(with: m.range(at: 3))),
+               (1...12).contains(mo), (1...31).contains(d) {
+                out.unambiguous.append(DateTriple(year: y, month: mo, day: d))
+            }
+        }
+        // 2. D(th) Month YYYY
+        consume(datePatterns[1]) { m, ns in
+            if let d = Int(ns.substring(with: m.range(at: 1))),
+               let mo = monthLookup[ns.substring(with: m.range(at: 2)).lowercased()],
+               let y = Int(ns.substring(with: m.range(at: 3))) {
+                out.unambiguous.append(DateTriple(year: y, month: mo, day: d))
+            }
+        }
+        // 3. Month D(th), YYYY
+        consume(datePatterns[2]) { m, ns in
+            if let mo = monthLookup[ns.substring(with: m.range(at: 1)).lowercased()],
+               let d = Int(ns.substring(with: m.range(at: 2))),
+               let y = Int(ns.substring(with: m.range(at: 3))) {
+                out.unambiguous.append(DateTriple(year: y, month: mo, day: d))
+            }
+        }
+        // 4. Slash/dash A/B/YYYY
+        consume(datePatterns[3]) { m, ns in
+            let raw = ns.substring(with: m.range)
+            if let a = Int(ns.substring(with: m.range(at: 1))),
+               let b = Int(ns.substring(with: m.range(at: 2))),
+               let y = Int(ns.substring(with: m.range(at: 3))) {
+                if a <= 12 && b <= 12 && a != b {
+                    out.ambiguous.append(raw)
+                } else if a > 12 && b <= 12 {
+                    out.unambiguous.append(DateTriple(year: y, month: b, day: a))
+                } else if b > 12 && a <= 12 {
+                    out.unambiguous.append(DateTriple(year: y, month: a, day: b))
+                } else if a == b && a <= 12 {
+                    out.unambiguous.append(DateTriple(year: y, month: a, day: a))
                 }
             }
         }
-        // D Month YYYY
-        if let re = try? NSRegularExpression(pattern: datePatterns[1], options: [.caseInsensitive]) {
-            for m in re.matches(in: text, range: fullRange) {
-                let dStr = ns.substring(with: m.range(at: 1))
-                let moStr = ns.substring(with: m.range(at: 2)).lowercased()
-                let yStr = ns.substring(with: m.range(at: 3))
-                if let d = Int(dStr), let mo = monthLookup[moStr], let y = Int(yStr) {
-                    unambiguous.append(DateTriple(year: y, month: mo, day: d))
-                }
+        // 5. Partial: Month YYYY (must match BEFORE "Month D" so "January 2027" isn't read as day 20!)
+        consume(datePatterns[6]) { m, ns in
+            if let mo = monthLookup[ns.substring(with: m.range(at: 1)).lowercased()],
+               let y = Int(ns.substring(with: m.range(at: 2))) {
+                out.monthYears.append(MonthYear(month: mo, year: y))
             }
         }
-        // Month D, YYYY
-        if let re = try? NSRegularExpression(pattern: datePatterns[2], options: [.caseInsensitive]) {
-            for m in re.matches(in: text, range: fullRange) {
-                let moStr = ns.substring(with: m.range(at: 1)).lowercased()
-                let dStr = ns.substring(with: m.range(at: 2))
-                let yStr = ns.substring(with: m.range(at: 3))
-                if let mo = monthLookup[moStr], let d = Int(dStr), let y = Int(yStr) {
-                    unambiguous.append(DateTriple(year: y, month: mo, day: d))
-                }
+        // 6. Partial: D(th) Month
+        consume(datePatterns[4]) { m, ns in
+            if let d = Int(ns.substring(with: m.range(at: 1))),
+               let mo = monthLookup[ns.substring(with: m.range(at: 2)).lowercased()],
+               (1...31).contains(d) {
+                out.dayMonths.append(DayMonth(day: d, month: mo))
             }
         }
-        // Slash/dash: A/B/YYYY (ambiguous when both A and B <= 12 and A != B)
-        if let re = try? NSRegularExpression(pattern: datePatterns[3]) {
-            for m in re.matches(in: text, range: fullRange) {
-                let raw = ns.substring(with: m.range)
-                if let a = Int(ns.substring(with: m.range(at: 1))),
-                   let b = Int(ns.substring(with: m.range(at: 2))),
-                   let y = Int(ns.substring(with: m.range(at: 3))) {
-                    if a <= 12 && b <= 12 && a != b {
-                        ambiguous.append(raw)
-                    } else if a > 12 && b <= 12 {
-                        unambiguous.append(DateTriple(year: y, month: b, day: a))
-                    } else if b > 12 && a <= 12 {
-                        unambiguous.append(DateTriple(year: y, month: a, day: b))
-                    } else if a == b && a <= 12 {
-                        unambiguous.append(DateTriple(year: y, month: a, day: a))
-                    }
-                }
+        // 7. Partial: Month D(th)
+        consume(datePatterns[5]) { m, ns in
+            if let mo = monthLookup[ns.substring(with: m.range(at: 1)).lowercased()],
+               let d = Int(ns.substring(with: m.range(at: 2))),
+               (1...31).contains(d) {
+                out.dayMonths.append(DayMonth(day: d, month: mo))
             }
         }
-        return (unambiguous, ambiguous)
+        return out
     }
 
     private static func stripMatchedDates(from text: String) -> String {

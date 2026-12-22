@@ -484,10 +484,26 @@ public struct UnifiedSearch: Sendable {
     public func browseLibrary(space: SmartSpace, query: String, offset: Int, limit: Int) async throws -> (hits: [Hit], hasMore: Bool) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
-            let fetchCount = max(limit + offset + 1, 200)
-            let outcome = try await search(query: trimmed, limit: fetchCount)
-            let filtered = outcome.hits.filter { hit in
+            var parsed = QueryFilterParser.parse(trimmed)
+            // Apply SmartSpace extension/age constraints IN SQL before LIMIT so a rare
+            // match behind 1,000+ other files is always found!
+            if !space.extensions.isEmpty, parsed.kindFilter == nil {
+                if space.extensions.count == 1 {
+                    parsed.kindFilter = space.extensions[0]
+                }
+            }
+            if let maxAgeDays = space.maxAgeDays {
+                let cutoff = Date().timeIntervalSince1970 - Double(maxAgeDays) * 86_400
+                parsed.modifiedAfter = max(parsed.modifiedAfter ?? 0, cutoff)
+            }
+            let outcome = try await search(parsed: parsed, limit: max(limit + offset + 1, 200))
+            var filtered = outcome.hits.filter { hit in
                 space.matches(fileName: hit.fileName, ext: hit.ext, previewText: hit.snippet, modifiedAt: hit.modifiedAt)
+            }
+            // If space had multiple extensions (e.g. Code & Specs), run a direct SQL-filtered fallback if needed.
+            if filtered.isEmpty && space.extensions.count > 1 {
+                let direct = await searchWithSpaceSQL(space: space, query: trimmed, offset: offset, limit: limit)
+                return direct
             }
             let start = min(max(0, offset), filtered.count)
             let end = min(start + limit, filtered.count)
@@ -554,10 +570,56 @@ public struct UnifiedSearch: Sendable {
         }) ?? ([], false)
     }
 
+    private func searchWithSpaceSQL(space: SmartSpace, query: String, offset: Int, limit: Int) async -> (hits: [Hit], hasMore: Bool) {
+        var clauses = ["f.is_deleted = 0"]
+        var args: StatementArguments = []
+        if !space.extensions.isEmpty {
+            let ph = space.extensions.map { _ in "?" }.joined(separator: ",")
+            clauses.append("lower(COALESCE(f.file_extension, '')) IN (\(ph))")
+            args += StatementArguments(space.extensions.map { $0.lowercased() })
+        }
+        if let maxAgeDays = space.maxAgeDays {
+            clauses.append("f.modified_at >= ?")
+            args += [Date().timeIntervalSince1970 - Double(maxAgeDays) * 86_400]
+        }
+        clauses.append("(instr(lower(f.file_name), lower(?)) > 0 OR EXISTS (SELECT 1 FROM chunks c WHERE c.file_id = f.id AND instr(lower(c.text_content), lower(?)) > 0))")
+        args += [query, query]
+        let whereSQL = clauses.joined(separator: " AND ")
+        let finalArgs = args + [limit + 1, max(0, offset)]
+        return (try? await database.queue.read { db in
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT f.id, f.file_name, f.current_path, COALESCE(f.file_extension, '') AS ext,
+                       f.byte_size, f.modified_at, f.is_icloud_offloaded,
+                       COALESCE((SELECT category FROM file_entities e WHERE e.file_id = f.id LIMIT 1), 'other') AS category,
+                       (SELECT substr(text_content, 1, 220) FROM chunks c WHERE c.file_id = f.id LIMIT 1) AS preview_text
+                FROM files f
+                WHERE \(whereSQL)
+                ORDER BY f.modified_at DESC
+                LIMIT ? OFFSET ?
+                """, arguments: finalArgs)
+            let hasMore = rows.count > limit
+            let hits = rows.prefix(limit).map { row in
+                Hit(
+                    fileID: row["id"], chunkID: row["id"], fileName: row["file_name"],
+                    path: row["current_path"], ext: (row["ext"] as String).lowercased(),
+                    byteSize: (row["byte_size"] as Int64?) ?? 0, modifiedAt: (row["modified_at"] as Double?) ?? 0,
+                    snippet: (row["preview_text"] as String?) ?? "", pageNumber: nil, lineStart: nil,
+                    mediaTimestampMs: nil, matchKind: "name", score: 100,
+                    isICloudOffloaded: ((row["is_icloud_offloaded"] as Int64?) ?? 0) != 0,
+                    category: (row["category"] as String?) ?? "other", matchedConcepts: [], matchRanges: []
+                )
+            }
+            return (hits, hasMore)
+        }) ?? ([], false)
+    }
+
     private func fetchFilteredOnly(parsed: ParsedQuery, limit: Int, offset: Int) async -> [Hit] {
         var clauses = ["f.is_deleted = 0"]
         var args: StatementArguments = []
-        let kindFilter = parsed.kindFilter?.lowercased()
+        if let kind = parsed.kindFilter, let kindSQL = Self.sqlKindClause(for: kind, fileExtensionColumn: "f.file_extension", fileNameColumn: "f.file_name") {
+            clauses.append(kindSQL.sql)
+            args += kindSQL.args
+        }
         if let folder = parsed.folderFilter?.lowercased(), !folder.isEmpty {
             clauses.append("instr(lower(f.current_path), ?) > 0")
             args += [folder]
@@ -570,10 +632,8 @@ public struct UnifiedSearch: Sendable {
             clauses.append("f.modified_at < ?")
             args += [before]
         }
-        let sqlLimit = (kindFilter == nil || kindFilter == "all") ? limit : max((limit + offset) * 4, 200)
-        let sqlOffset = (kindFilter == nil || kindFilter == "all") ? max(0, offset) : 0
         let whereSQL = clauses.joined(separator: " AND ")
-        let finalArgs = args + [sqlLimit, sqlOffset]
+        let finalArgs = args + [limit, max(0, offset)]
         return (try? await database.queue.read { db in
             let rows = try Row.fetchAll(db, sql: """
                 SELECT f.id, f.file_name, f.current_path, COALESCE(f.file_extension, '') AS ext,
@@ -585,18 +645,13 @@ public struct UnifiedSearch: Sendable {
                 ORDER BY f.modified_at DESC
                 LIMIT ? OFFSET ?
                 """, arguments: finalArgs)
-            let mapped = rows.compactMap { row -> Hit? in
-                let name: String = row["file_name"]
-                let ext = (row["ext"] as String).lowercased()
-                if let kindFilter, kindFilter != "all", !Self.matchesKind(ext: ext, fileName: name, filter: kindFilter) {
-                    return nil
-                }
-                return Hit(
+            return rows.map { row in
+                Hit(
                     fileID: row["id"],
                     chunkID: row["id"],
-                    fileName: name,
+                    fileName: row["file_name"],
                     path: row["current_path"],
-                    ext: ext,
+                    ext: (row["ext"] as String).lowercased(),
                     byteSize: (row["byte_size"] as Int64?) ?? 0,
                     modifiedAt: (row["modified_at"] as Double?) ?? 0,
                     snippet: (row["preview_text"] as String?) ?? "",
@@ -611,12 +666,6 @@ public struct UnifiedSearch: Sendable {
                     matchRanges: []
                 )
             }
-            if kindFilter == nil || kindFilter == "all" {
-                return mapped
-            }
-            let start = min(max(0, offset), mapped.count)
-            let end = min(start + limit, mapped.count)
-            return Array(mapped[start..<end])
         }) ?? []
     }
 
@@ -719,12 +768,58 @@ public struct UnifiedSearch: Sendable {
         switch lowerFilter {
         case "all", "": return true
         case "pdf": return ext == "pdf"
-        case "img", "images": return ["png", "jpg", "jpeg", "heic", "webp", "gif", "tiff"].contains(ext)
+        case "img", "images": return imageExtensions.contains(ext)
         case "screenshots": return lower.hasPrefix("screenshot") || lower.hasPrefix("screen shot") || lower.hasPrefix("cleanshot")
-        case "doc", "docs": return ["md", "txt", "rtf", "doc", "docx", "pages", "csv", "xlsx", "xls", "key"].contains(ext)
-        case "code": return ["swift", "py", "js", "ts", "tsx", "rs", "go", "c", "cpp", "h", "json", "sql", "sh", "kt"].contains(ext)
+        case "doc", "docs": return docExtensions.contains(ext)
+        case "code": return codeExtensions.contains(ext)
         default: return ext == lowerFilter
         }
+    }
+
+    public static let imageExtensions: [String] = ["png", "jpg", "jpeg", "heic", "webp", "gif", "tiff"]
+    public static let docExtensions: [String] = ["md", "txt", "rtf", "doc", "docx", "pages", "csv", "xlsx", "xls", "key"]
+    public static let codeExtensions: [String] = ["swift", "py", "js", "ts", "tsx", "rs", "go", "c", "cpp", "h", "json", "sql", "sh", "kt"]
+
+    /// Shared SQL WHERE predicate matching `matchesKind` **before** `LIMIT` so older
+    /// files of a requested type never vanish behind thousands of newer files of other types.
+    public static func sqlKindClause(
+        for filter: String,
+        fileExtensionColumn: String = "file_extension",
+        fileNameColumn: String = "file_name"
+    ) -> (sql: String, args: StatementArguments)? {
+        let lower = filter.lowercased()
+        switch lower {
+        case "all", "": return nil
+        case "pdf":
+            return ("lower(COALESCE(\(fileExtensionColumn), '')) = ?", StatementArguments(["pdf"]))
+        case "img", "images":
+            let ph = imageExtensions.map { _ in "?" }.joined(separator: ",")
+            return ("lower(COALESCE(\(fileExtensionColumn), '')) IN (\(ph))", StatementArguments(imageExtensions))
+        case "doc", "docs":
+            let ph = docExtensions.map { _ in "?" }.joined(separator: ",")
+            return ("lower(COALESCE(\(fileExtensionColumn), '')) IN (\(ph))", StatementArguments(docExtensions))
+        case "code":
+            let ph = codeExtensions.map { _ in "?" }.joined(separator: ",")
+            return ("lower(COALESCE(\(fileExtensionColumn), '')) IN (\(ph))", StatementArguments(codeExtensions))
+        case "screenshots":
+            return ("(lower(\(fileNameColumn)) LIKE 'screenshot%' OR lower(\(fileNameColumn)) LIKE 'screen shot%' OR lower(\(fileNameColumn)) LIKE 'cleanshot%')", StatementArguments())
+        default:
+            return ("lower(COALESCE(\(fileExtensionColumn), '')) = ?", StatementArguments([lower]))
+        }
+    }
+}
+
+/// Single ordered list builder shared by Command Bar display, selection, Return, preview, and actions.
+/// Preserves `UnifiedSearch` ranking strictly (strong filename matches never drop below weak content matches).
+public enum CommandBarOrder {
+    public static func build(from hits: [UnifiedSearch.Hit]) -> [UnifiedSearch.Hit] {
+        var seen = Set<String>()
+        return hits
+            .sorted { a, b in
+                if a.score != b.score { return a.score > b.score }
+                return a.modifiedAt > b.modifiedAt
+            }
+            .filter { seen.insert($0.fileID).inserted }
     }
 }
 

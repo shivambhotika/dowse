@@ -201,52 +201,40 @@ struct CommandBarContainerView: View {
     }
 
     private var unifiedItems: [UnifiedItem] {
-        var seenPaths = Set<String>()
-        var output: [UnifiedItem] = []
-
-        var rangesByPath: [String: [Range<String.Index>]] = [:]
-        var fileIDByPath: [String: String] = [:]
-        for hit in state.results {
-            if !hit.matchRanges.isEmpty { rangesByPath[hit.path] = hit.matchRanges }
-            fileIDByPath[hit.path] = hit.id
-        }
-
+        var snippetByFileID: [String: HybridSearch.Result] = [:]
         for hit in state.hybridResults {
-            if seenPaths.insert(hit.path).inserted {
-                let badge = FileKindVisuals.locationBadge(page: hit.pageNumber, lineStart: hit.lineStart, mediaTimestampMs: hit.mediaTimestampMs)
-                let displaySnippet = badge.map { "[\($0)] \(hit.snippet)" } ?? hit.snippet
-                output.append(UnifiedItem(
-                    id: hit.fileID,
-                    fileName: hit.fileName,
-                    path: hit.path,
-                    snippet: displaySnippet,
-                    pageNumber: hit.pageNumber,
-                    lineStart: hit.lineStart,
-                    mediaTimestampMs: hit.mediaTimestampMs,
-                    matchRanges: rangesByPath[hit.path] ?? []
-                ))
+            if snippetByFileID[hit.fileID] == nil {
+                snippetByFileID[hit.fileID] = hit
             }
         }
-        for hit in state.results {
-            if seenPaths.insert(hit.path).inserted {
-                output.append(UnifiedItem(
+        // Single ordered list preserving UnifiedSearch ranking strictly (never puts weak
+        // content hits ahead of strong filename hits, nor reorders after selection runs).
+        return state.results.map { hit in
+            if let chunk = snippetByFileID[hit.id] {
+                let badge = FileKindVisuals.locationBadge(page: chunk.pageNumber, lineStart: chunk.lineStart, mediaTimestampMs: chunk.mediaTimestampMs)
+                let displaySnippet = badge.map { "[\($0)] \(chunk.snippet)" } ?? chunk.snippet
+                return UnifiedItem(
                     id: hit.id,
                     fileName: hit.fileName,
                     path: hit.path,
-                    snippet: nil,
-                    pageNumber: nil,
-                    lineStart: nil,
-                    mediaTimestampMs: nil,
+                    snippet: displaySnippet,
+                    pageNumber: chunk.pageNumber,
+                    lineStart: chunk.lineStart,
+                    mediaTimestampMs: chunk.mediaTimestampMs,
                     matchRanges: hit.matchRanges
-                ))
+                )
             }
+            return UnifiedItem(
+                id: hit.id,
+                fileName: hit.fileName,
+                path: hit.path,
+                snippet: nil,
+                pageNumber: nil,
+                lineStart: nil,
+                mediaTimestampMs: nil,
+                matchRanges: hit.matchRanges
+            )
         }
-        guard let first = output.first else { return [] }
-        let remainder = output.dropFirst()
-        func isScreenshot(_ item: UnifiedItem) -> Bool {
-            FileKindVisuals.iconAndTint(for: item.fileName).icon == "camera.viewfinder"
-        }
-        return [first] + remainder.filter { !isScreenshot($0) } + remainder.filter(isScreenshot)
     }
 
     private var selectedItem: UnifiedItem? {

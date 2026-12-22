@@ -645,10 +645,15 @@ func thousandMovesUseFewTransactions() throws {
 // MARK: - DMG volume tests (bugs 7 and 11); skipped silently when hdiutil is unavailable
 
 private func withMountedDMG<T>(_ workspace: URL, _ body: (URL) throws -> T) throws -> T? {
-    let dmg = workspace.appendingPathComponent("test.dmg")
+    let token = String(UUID().uuidString.prefix(8))
+    let volumeName = "DowseTestVol_\(token)"
+    let mountPoint = URL(fileURLWithPath: "/Volumes/\(volumeName)", isDirectory: true)
+
+    let dmg = workspace.appendingPathComponent("test_\(token).dmg")
     let create = Process()
     create.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
-    create.arguments = ["create", "-size", "10m", "-fs", "APFS", "-volname", "DowseTestVol", dmg.path]
+    create.arguments = ["create", "-size", "10m", "-fs", "APFS", "-volname", volumeName, dmg.path]
+    create.standardInput = FileHandle.nullDevice
     create.standardOutput = FileHandle.nullDevice
     create.standardError = FileHandle.nullDevice
     do {
@@ -661,16 +666,21 @@ private func withMountedDMG<T>(_ workspace: URL, _ body: (URL) throws -> T) thro
 
     let attach = Process()
     attach.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
-    attach.arguments = ["attach", dmg.path, "-nobrowse", "-quiet"]
+    attach.arguments = ["attach", dmg.path, "-mountpoint", mountPoint.path, "-nobrowse", "-quiet"]
+    attach.standardInput = FileHandle.nullDevice
+    attach.standardOutput = FileHandle.nullDevice
+    attach.standardError = FileHandle.nullDevice
     try? attach.run()
     attach.waitUntilExit()
     guard attach.terminationStatus == 0 else { return nil }
 
-    let mountPoint = URL(fileURLWithPath: "/Volumes/DowseTestVol", isDirectory: true)
     defer {
         let detach = Process()
         detach.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
         detach.arguments = ["detach", mountPoint.path, "-quiet", "-force"]
+        detach.standardInput = FileHandle.nullDevice
+        detach.standardOutput = FileHandle.nullDevice
+        detach.standardError = FileHandle.nullDevice
         try? detach.run()
         detach.waitUntilExit()
     }

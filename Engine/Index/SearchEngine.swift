@@ -72,7 +72,11 @@ public struct SearchEngine: Sendable {
         var extraFilters: [String] = []
         var extraArgs: StatementArguments = []
         let kindFilter = parsed.kindFilter?.lowercased()
-        let sqlLimit = kindFilter == nil ? limit : max(limit * 4, 120)
+        if let kindFilter, let kindSQL = UnifiedSearch.sqlKindClause(for: kindFilter, fileExtensionColumn: "files.file_extension", fileNameColumn: "files.file_name") {
+            extraFilters.append(kindSQL.sql)
+            extraArgs += kindSQL.args
+        }
+        let sqlLimit = limit
         if let folder = parsed.folderFilter {
             extraFilters.append("instr(lower(files.current_path), ?) > 0")
             extraArgs += [folder.lowercased()]

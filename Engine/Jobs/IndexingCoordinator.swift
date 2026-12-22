@@ -89,8 +89,9 @@ public final class IndexingCoordinator: @unchecked Sendable {
         }
         if !pass1URLs.isEmpty {
             _ = try? identityStore.registerFiles(at: pass1URLs)
-            enqueued += pass1URLs.count
         }
+        // Track unique job paths queued in Pass 2 (Pass 1 is metadata-only registration, never double-counted).
+        var queuedPaths = Set<String>()
 
         // Pass 2 (full depth, priority-tiered): enqueue extraction jobs.
         for root in roots {
@@ -121,12 +122,14 @@ public final class IndexingCoordinator: @unchecked Sendable {
                     continue
                 }
                 let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate?.timeIntervalSince1970) ?? now
-                _ = try jobQueue.enqueueUnique(
-                    type: .indexFile,
-                    payload: ["path": path, "rootID": root.id],
-                    priority: IndexingPriority.jobPriority(forPath: path, modifiedAt: modified, now: now)
-                )
-                enqueued += 1
+                if queuedPaths.insert(path).inserted {
+                    _ = try jobQueue.enqueueUnique(
+                        type: .indexFile,
+                        payload: ["path": path, "rootID": root.id],
+                        priority: IndexingPriority.jobPriority(forPath: path, modifiedAt: modified, now: now)
+                    )
+                    enqueued += 1
+                }
             }
         }
         return enqueued

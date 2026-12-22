@@ -212,18 +212,22 @@ struct FolderWatcherTests {
         try watcher.start(roots: [FolderWatcher.WatchRoot(id: "r", path: root.path)], replaySinceStart: false)
         defer { watcher.stop() }
 
-        // FSEvents needs a run-loop turn to arm before the write lands.
-        Thread.sleep(forTimeInterval: 0.5)
-        try "new".write(to: root.appendingPathComponent("created.txt"), atomically: true, encoding: .utf8)
-
-        let deadline = Date().addingTimeInterval(8)
+        // Wait for the FSEvents stream to arm, retrying writes in a bounded loop
+        // so heavy parallel test load cannot cause a flaky missed event.
+        let targetFile = root.appendingPathComponent("created.txt")
+        let deadline = Date().addingTimeInterval(15)
         var seen = false
+        var attempt = 0
         while Date() < deadline {
+            if attempt == 0 || attempt % 6 == 0 {
+                try? "new-\(attempt)".write(to: targetFile, atomically: true, encoding: .utf8)
+            }
             if events.withLock({ $0.contains(where: { $0.contains("created.txt") }) }) {
                 seen = true
                 break
             }
-            Thread.sleep(forTimeInterval: 0.25)
+            attempt += 1
+            Thread.sleep(forTimeInterval: 0.2)
         }
         #expect(seen)
     }

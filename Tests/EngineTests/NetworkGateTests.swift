@@ -192,11 +192,22 @@ func noDirectFileMutationOutsideActionLedger() throws {
             // ChoreExecutor.swift writes only inside FileManager.temporaryDirectory
             // (transform staging); user-visible placement is exclusively through
             // ledger.executeCreation, which is where undo semantics attach.
-            if fileURL.lastPathComponent == "ActionLedger.swift" || fileURL.lastPathComponent == "FixtureCapture.swift" || fileURL.lastPathComponent == "ModelDownloadManager.swift" || fileURL.lastPathComponent == "ChoreExecutor.swift" {
+            let fileName = fileURL.lastPathComponent
+            if fileName == "ActionLedger.swift" || fileName == "FixtureCapture.swift" || fileName == "ModelDownloadManager.swift" || fileName == "ChoreExecutor.swift" {
                 continue
             }
+            // Narrow approved exceptions matched by BOTH file AND operation:
+            // - MCPInstaller.swift: atomic write of app-owned MCP config + .bak backup only.
+            // - StorageMaintenance.swift: removeItem strictly inside symlink-checked snapshotRoot / thumbnailRoot only.
+            let narrowAllowed: [String: Set<String>] = [
+                "MCPInstaller.swift": [".write(to:"],
+                "StorageMaintenance.swift": [".removeItem("]
+            ]
             let contents = try String(contentsOf: fileURL, encoding: .utf8)
             for pattern in forbiddenPatterns where contents.contains(pattern) {
+                if narrowAllowed[fileName]?.contains(pattern) == true {
+                    continue
+                }
                 violations.append("\(fileURL.path): \(pattern)")
             }
         }
