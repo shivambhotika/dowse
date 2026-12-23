@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UserNotifications
 import CoreImage.CIFilterBuiltins
 import Engine
 import AppUI
@@ -66,6 +67,7 @@ private struct FoldersSettingsTab: View {
     @State private var confirmResetSuggestions = false
     @AppStorage("dowse.notificationsEnabled") private var notificationsEnabled = false
     @AppStorage("dowse.notificationsShowNames") private var notificationsShowNames = false
+    @State private var notificationStatus: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -179,10 +181,41 @@ private struct FoldersSettingsTab: View {
                     .font(.system(size: 12, weight: .semibold))
                 Toggle("Notify about upcoming dates", isOn: $notificationsEnabled)
                     .font(.system(size: 12))
+                    .onChange(of: notificationsEnabled) { _, on in
+                        if on {
+                            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, _ in
+                                Task { @MainActor in
+                                    if granted {
+                                        notificationStatus = nil
+                                        _ = DatedFactNotificationScheduler(store: DatedFactStore(database: state.database))
+                                            .sync(enabled: true, showDocumentNames: notificationsShowNames, sender: MacNotificationSender())
+                                    } else {
+                                        notificationsEnabled = false
+                                        notificationStatus = "Notifications are blocked in System Settings. Turn them on for Dowse to receive date reminders."
+                                    }
+                                }
+                            }
+                        } else {
+                            notificationStatus = nil
+                            _ = DatedFactNotificationScheduler(store: DatedFactStore(database: state.database))
+                                .sync(enabled: false, showDocumentNames: false, sender: MacNotificationSender())
+                        }
+                    }
                 Toggle("Show document names in notifications", isOn: $notificationsShowNames)
                     .font(.system(size: 12))
                     .disabled(!notificationsEnabled)
                     .padding(.leading, 18)
+                    .onChange(of: notificationsShowNames) { _, show in
+                        if notificationsEnabled {
+                            _ = DatedFactNotificationScheduler(store: DatedFactStore(database: state.database))
+                                .sync(enabled: true, showDocumentNames: show, sender: MacNotificationSender())
+                        }
+                    }
+                if let notificationStatus {
+                    Text(notificationStatus)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.orange)
+                }
                 Text("Off by default. Document names stay hidden unless you turn this on.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -230,6 +263,31 @@ private struct FoldersSettingsTab: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Clears skipped files, undone move preferences, and dismissed rule suggestions.")
+        }
+    }
+}
+
+private struct MacNotificationSender: NotificationDelivering {
+    func cancelAll() {
+        UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+    }
+
+    func schedule(_ notifications: [PlannedNotification]) {
+        let center = UNUserNotificationCenter.current()
+        for item in notifications {
+            let content = UNMutableNotificationContent()
+            content.title = item.title
+            content.body = item.body
+            content.userInfo = [
+                "fileID": item.fileID,
+                "path": item.path,
+                "pageNumber": item.pageNumber ?? 0,
+                "sentence": item.sentence
+            ]
+            let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: item.fireDate)
+            let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+            let req = UNNotificationRequest(identifier: item.identifier, content: content, trigger: trigger)
+            center.add(req)
         }
     }
 }

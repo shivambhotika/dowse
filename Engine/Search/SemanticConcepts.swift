@@ -124,6 +124,9 @@ public enum SemanticConcepts {
         if mediaExts.contains(ext) {
             return .media
         }
+        if tokens.contains("resume") || tokens.contains("cv") || tokens.contains("biodata") {
+            return .resume
+        }
         if tokens.contains("1password") || (tokens.contains("emergency") && tokens.contains("kit")) || tokens.contains("recovery") || tokens.contains("passkey") {
             return .credentials
         }
@@ -142,11 +145,7 @@ public enum SemanticConcepts {
             || (tokens.contains("bank") && tokens.contains("statement")) {
             return .bankDoc
         }
-        if tokens.contains("resume") || tokens.contains("cv") || tokens.contains("biodata") {
-            return .resume
-        }
-        if tokens.contains("invoice") || tokens.contains("receipt") || tokens.contains("bill")
-            || snippetLower.contains("tax invoice") || snippetLower.contains("amount paid") {
+        if tokens.contains("invoice") || tokens.contains("receipt") || tokens.contains("bill") {
             return .invoiceReceipt
         }
         if tokens.contains("contract") || tokens.contains("agreement") || tokens.contains("nda")
@@ -162,6 +161,32 @@ public enum SemanticConcepts {
         }
         if ext == "md" || ext == "txt" || ext == "rtf" {
             return .note
+        }
+        // Body-text classification ONLY applies to non-code, non-note, non-resume documents
+        // and requires at least TWO strong independent signals.
+        if !snippetLower.isEmpty {
+            let idSigns = [
+                "passport no", "passport number", "date of expiry", "date of issue", "republic of",
+                "given name", "surname", "aadhaar", "uidai", "date of birth", "dob:",
+                "driving licence", "driver license", "permanent account number", "income tax department"
+            ]
+            if idSigns.filter({ snippetLower.contains($0) }).count >= 2 {
+                return .idProof
+            }
+            let credSigns = [
+                "recovery code", "emergency kit", "secret key", "master password",
+                "backup code", "two-factor", "1password", "setup key"
+            ]
+            if credSigns.filter({ snippetLower.contains($0) }).count >= 2 {
+                return .credentials
+            }
+            let invoiceSigns = [
+                "tax invoice", "invoice number", "invoice no", "invoice #", "bill to",
+                "total amount", "amount due", "amount paid", "subtotal", "gstin", "grand total"
+            ]
+            if invoiceSigns.filter({ snippetLower.contains($0) }).count >= 2 {
+                return .invoiceReceipt
+            }
         }
         return .other
     }
@@ -274,7 +299,8 @@ public struct EntityIndexer: Sendable {
         self.database = database
     }
 
-    /// Classifies a single file immediately after its text is saved (metadata + chunk text).
+    /// Classifies a single file immediately after its text is saved using `SemanticConcepts.extractEntities`.
+    /// Replaces any prior `doc_type` row so each file keeps exactly one up-to-date document type.
     public func classifyFile(id fileID: String) {
         struct Meta: Sendable { let name: String; let path: String; let ext: String; let modifiedAt: Double }
         guard let meta: Meta = try? database.queue.read({ db in
@@ -291,30 +317,18 @@ public struct EntityIndexer: Sendable {
             fileName: meta.name,
             path: meta.path,
             ext: meta.ext,
+            textSnippet: sampleText,
             modifiedAt: meta.modifiedAt
         )
         let now = Date().timeIntervalSince1970
-        var entities = extracted.entities
-        var category = extracted.category.rawValue
-        let lower = sampleText.lowercased()
-        if category == "other" || !["id_proof", "credentials", "bank_doc", "tax_return", "contract"].contains(category) {
-            if lower.contains("aadhaar") || lower.contains("passport") || lower.contains("driving licence") || lower.contains("driver license") || lower.contains("permanent account number") {
-                category = "id_proof"
-                entities.append(ExtractedEntity(type: "doc_type", value: "id_proof"))
-            } else if lower.contains("recovery code") || lower.contains("secret key") || lower.contains("emergency kit") {
-                category = "credentials"
-                entities.append(ExtractedEntity(type: "doc_type", value: "credentials"))
-            } else if lower.contains("invoice") || lower.contains("amount due") || lower.contains("receipt") {
-                category = "invoice_receipt"
-                entities.append(ExtractedEntity(type: "doc_type", value: "invoice_receipt"))
-            }
-        }
         try? database.write { db in
-            for entity in entities {
+            // Keep one doc_type per file and replace stale labels when text changes.
+            try db.execute(sql: "DELETE FROM file_entities WHERE file_id = ? AND entity_type = 'doc_type'", arguments: [fileID])
+            for entity in extracted.entities {
                 try db.execute(sql: """
-                    INSERT OR IGNORE INTO file_entities (file_id, category, entity_type, entity_value, created_at)
+                    INSERT OR REPLACE INTO file_entities (file_id, category, entity_type, entity_value, created_at)
                     VALUES (?, ?, ?, ?, ?)
-                    """, arguments: [fileID, category, entity.type, entity.value, now])
+                    """, arguments: [fileID, extracted.category.rawValue, entity.type, entity.value, now])
             }
         }
     }
@@ -359,9 +373,10 @@ public struct EntityIndexer: Sendable {
                     ext: row.ext,
                     modifiedAt: row.modifiedAt
                 )
+                try db.execute(sql: "DELETE FROM file_entities WHERE file_id = ? AND entity_type = 'doc_type'", arguments: [row.id])
                 for entity in extracted.entities {
                     try db.execute(sql: """
-                        INSERT OR IGNORE INTO file_entities (file_id, category, entity_type, entity_value, created_at)
+                        INSERT OR REPLACE INTO file_entities (file_id, category, entity_type, entity_value, created_at)
                         VALUES (?, ?, ?, ?, ?)
                         """, arguments: [row.id, extracted.category.rawValue, entity.type, entity.value, now])
                 }
@@ -474,9 +489,10 @@ public struct EntityIndexer: Sendable {
                     textSnippet: String(row.text.prefix(1200)),
                     modifiedAt: row.modifiedAt
                 )
+                try db.execute(sql: "DELETE FROM file_entities WHERE file_id = ? AND entity_type = 'doc_type'", arguments: [row.id])
                 for entity in extracted.entities {
                     try db.execute(sql: """
-                        INSERT OR IGNORE INTO file_entities (file_id, category, entity_type, entity_value, created_at)
+                        INSERT OR REPLACE INTO file_entities (file_id, category, entity_type, entity_value, created_at)
                         VALUES (?, ?, ?, ?, ?)
                         """, arguments: [row.id, extracted.category.rawValue, entity.type, entity.value, now])
                 }

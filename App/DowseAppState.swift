@@ -353,7 +353,7 @@ public final class DowseAppState: ObservableObject {
                     ext: ext,
                     byteSize: 0,
                     modifiedAt: fact.fileMtime,
-                    snippet: "\(fact.kind.label) \(fact.displayDate) — \(fact.sentence)",
+                    snippet: fact.sentence,
                     pageNumber: fact.pageNumber,
                     lineStart: nil,
                     mediaTimestampMs: nil,

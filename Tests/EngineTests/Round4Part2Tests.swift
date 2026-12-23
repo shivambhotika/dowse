@@ -172,7 +172,7 @@ struct Round4Part2Tests {
                 """, arguments: [now, now])
             try d.execute(sql: """
                 INSERT INTO chunks (id, file_id, chunk_index, text_content, token_count, page_number, created_at)
-                VALUES ('c1', 'new-id', 0, 'Passport expires on 14 March 2028', 6, 2, ?)
+                VALUES ('c1', 'new-id', 0, 'Passport No: X123456. Date of Expiry: 14 March 2028', 8, 2, ?)
                 """, arguments: [now])
         }
         EntityIndexer(database: db).classifyFile(id: "new-id")

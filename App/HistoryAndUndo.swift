@@ -388,11 +388,9 @@ struct FirstRunContainer: View {
             }
             AppServices.isTestingShortcut = (step == 3)
             loadExampleQueries()
-            if step == 2 {
-                checkAllFolders()
-            } else if step == 5 {
-                // Re-check access on reopen at step 5; only start indexing if this is first-time setup.
-                checkAllFolders(startIndexingAfter: onCancel == nil)
+            if [2, 3, 4, 5].contains(step) {
+                // Re-check access on reopen at steps 2–5; only start indexing at step 5 after the check finishes.
+                checkAllFolders(startIndexingAfter: step == 5 && onCancel == nil)
             }
         }
         .onDisappear {
@@ -425,7 +423,7 @@ struct FirstRunContainer: View {
             }
             if newValue == 5 {
                 if onCancel == nil {
-                    startSelectedFolderIndexing()
+                    checkAllFolders(startIndexingAfter: true)
                 }
                 loadExampleQueries()
             }
@@ -463,7 +461,7 @@ struct FirstRunContainer: View {
         if onCancel == nil { persistOnboarding() }
     }
 
-    private func checkAllFolders(startIndexingAfter: Bool = false) {
+    private func checkAllFolders(startIndexingAfter: Bool = false, finishAfter: Bool = false) {
         isCheckingAccess = true
         for idx in folders.indices where folders[idx].isIncluded && folders[idx].accessStatus != .skipped {
             folders[idx].accessStatus = .checking
@@ -488,6 +486,9 @@ struct FirstRunContainer: View {
                 self.isCheckingAccess = false
                 if startIndexingAfter {
                     self.startSelectedFolderIndexing()
+                }
+                if finishAfter {
+                    self.commitFinish()
                 }
             }
         }
@@ -578,20 +579,40 @@ struct FirstRunContainer: View {
     }
 
     private func finish() {
+        let needsCheck = folders.contains { $0.isIncluded && ($0.accessStatus == .pending || $0.accessStatus == .checking) }
+        if isCheckingAccess || needsCheck {
+            checkAllFolders(startIndexingAfter: false, finishAfter: true)
+            return
+        }
+        commitFinish()
+    }
+
+    private func commitFinish() {
+        let ticked = folders.filter { $0.isIncluded && $0.accessStatus != .skipped }
+        let accessible = ticked.filter {
+            if case .accessible = $0.accessStatus { return true }
+            return false
+        }
+        if !ticked.isEmpty && accessible.isEmpty {
+            setupError = "None of the selected folders could be opened. Grant access in System Settings or choose another folder."
+            return
+        }
         do {
             AppServices.isTestingShortcut = false
-            // Only watch folders that are ticked AND passed the access check.
-            var keepPaths = Set<String>()
-            for folder in folders where folder.isIncluded {
-                guard case .accessible = folder.accessStatus else { continue }
+            setupError = nil
+            // Keep EVERY ticked, non-skipped folder — even if blocked, unplugged, or unchecked.
+            var tickedPaths = Set<String>()
+            for folder in ticked {
                 let path = URL(fileURLWithPath: (folder.path as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL.path
-                keepPaths.insert(path)
-                _ = try state.bookmarkStore.addFolder(url: URL(fileURLWithPath: path, isDirectory: true))
+                tickedPaths.insert(path)
+                if case .accessible = folder.accessStatus {
+                    _ = try state.bookmarkStore.addFolder(url: URL(fileURLWithPath: path, isDirectory: true))
+                }
             }
-            // If a previously watched folder was unticked or skipped, stop watching it.
+            // Stop watching a stored folder ONLY if the user explicitly unticked or skipped it.
             for stored in state.storedFolders {
                 let p = URL(fileURLWithPath: stored.path, isDirectory: true).standardizedFileURL.path
-                if !keepPaths.contains(p) {
+                if !tickedPaths.contains(p) {
                     try? state.bookmarkStore.removeFolder(id: stored.id)
                 }
             }

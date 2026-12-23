@@ -948,7 +948,17 @@ struct LibraryBrowserView: View {
                                 .opacity(item.isAvailable ? 1.0 : 0.65)
                                 .onDrag {
                                     guard item.isAvailable else { return NSItemProvider() }
-                                    return NSItemProvider(object: URL(fileURLWithPath: item.path) as NSURL)
+                                    let chosenIDs = selectedItemIDs.contains(item.id) ? selectedItemIDs : [item.id]
+                                    let urls = items.filter { chosenIDs.contains($0.id) && $0.isAvailable }.map(\.path)
+                                    let provider = NSItemProvider()
+                                    if let first = urls.first {
+                                        provider.registerObject(URL(fileURLWithPath: first) as NSURL, visibility: .all)
+                                    }
+                                    if let data = try? JSONEncoder().encode(urls),
+                                       let json = String(data: data, encoding: .utf8) {
+                                        provider.registerObject(("dowse-paths:\(json)" as NSString), visibility: .ownProcess)
+                                    }
+                                    return provider
                                 }
                                 .contextMenu {
                                     let chosenIDs = selectedItemIDs.contains(item.id) ? selectedItemIDs : [item.id]
@@ -1213,6 +1223,26 @@ struct LibraryBrowserView: View {
 
     private func handleShelfDrop(providers: [NSItemProvider]) {
         for provider in providers {
+            if provider.canLoadObject(ofClass: NSString.self) {
+                _ = provider.loadObject(ofClass: NSString.self) { obj, _ in
+                    guard let s = obj as? String, s.hasPrefix("dowse-paths:") else { return }
+                    let json = String(s.dropFirst("dowse-paths:".count))
+                    guard let data = json.data(using: .utf8),
+                          let paths = try? JSONDecoder().decode([String].self, from: data) else { return }
+                    Task { @MainActor in
+                        for rawPath in paths {
+                            let path = URL(fileURLWithPath: rawPath).standardizedFileURL.path
+                            if let fid = try? state.database.queue.read({ db in
+                                try String.fetchOne(db, sql: "SELECT id FROM files WHERE current_path = ? AND is_deleted = 0 LIMIT 1", arguments: [path])
+                            }) {
+                                state.addToShelf(fileID: fid)
+                            }
+                        }
+                        shelfItems = FileShelfStore(database: state.database).resolvedItems()
+                    }
+                }
+                continue
+            }
             provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
                 if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
                     Task { @MainActor in

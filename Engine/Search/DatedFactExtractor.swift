@@ -434,12 +434,25 @@ public struct DatedFactStore: Sendable {
         }
     }
 
-    /// Answers natural date queries like "what expires soon" and "bills due this month" from the same `dated_facts` table.
-    /// Does not trigger on normal searches like "invoice acme".
+    /// Matches ONLY clear natural date questions so normal searches like "expired passport",
+    /// "car insurance renewal", "expired-licence.pdf", or "invoice acme" go to `UnifiedSearch`.
     public func facts(forNaturalQuery query: String, now: Date = Date()) -> [DatedFact] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let isExpiryQuery = q.contains("expire") || q.contains("expiring") || q.contains("renewal") || q.contains("renews soon")
-        let isBillsQuery = q.contains("bills due") || q.contains("bill due") || q.contains("due this month") || q.contains("payments due")
+        let q = query
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "?!")))
+            .lowercased()
+            .replacingOccurrences(of: "  ", with: " ")
+        let expiryQuestions: Set<String> = [
+            "what expires soon", "whats expiring", "what's expiring", "expiring soon",
+            "expiring this month", "what expires this month", "what renews soon",
+            "renewals soon", "renewals this month", "renews this month", "what is expiring"
+        ]
+        let billsQuestions: Set<String> = [
+            "bills due", "bills due soon", "bills due this month", "what bills are due",
+            "what bills are due this month", "payments due", "payments due this month",
+            "due this month", "what is due this month", "what's due this month"
+        ]
+        let isExpiryQuery = expiryQuestions.contains(q)
+        let isBillsQuery = billsQuestions.contains(q)
         guard isExpiryQuery || isBillsQuery else { return [] }
         let cal = Calendar(identifier: .gregorian)
         let currentYear = cal.component(.year, from: now)
@@ -462,5 +475,105 @@ public struct DatedFactStore: Sendable {
             }
             return false
         }
+    }
+}
+
+/// Planned local reminder derived from `DatedFactStore`.
+public struct PlannedNotification: Equatable, Sendable {
+    public let identifier: String
+    public let title: String
+    public let body: String
+    public let fireDate: Date
+    public let fileID: String
+    public let path: String
+    public let pageNumber: Int?
+    public let sentence: String
+
+    public init(
+        identifier: String,
+        title: String,
+        body: String,
+        fireDate: Date,
+        fileID: String,
+        path: String,
+        pageNumber: Int?,
+        sentence: String
+    ) {
+        self.identifier = identifier
+        self.title = title
+        self.body = body
+        self.fireDate = fireDate
+        self.fileID = fileID
+        self.path = path
+        self.pageNumber = pageNumber
+        self.sentence = sentence
+    }
+}
+
+public protocol NotificationDelivering: Sendable {
+    func cancelAll()
+    func schedule(_ notifications: [PlannedNotification])
+}
+
+/// Schedules at most one local notification per upcoming date (7 days before, or next morning at 09:00).
+/// Respects Remind Me Later, Not a Real Date, and Hide This Document via `DatedFactStore.upcoming(now:)`.
+public struct DatedFactNotificationScheduler: Sendable {
+    private let store: DatedFactStore
+
+    public init(store: DatedFactStore) {
+        self.store = store
+    }
+
+    public func sync(
+        enabled: Bool,
+        showDocumentNames: Bool,
+        sender: NotificationDelivering,
+        now: Date = Date(),
+        calendar: Calendar = Calendar(identifier: .gregorian)
+    ) -> [PlannedNotification] {
+        sender.cancelAll()
+        guard enabled else { return [] }
+
+        let upcoming = store.upcoming(limit: 50, now: now)
+        let tomorrowMorning: Date = {
+            let nextDay = calendar.date(byAdding: .day, value: 1, to: now) ?? now.addingTimeInterval(86_400)
+            var comps = calendar.dateComponents([.year, .month, .day], from: nextDay)
+            comps.hour = 9
+            comps.minute = 0
+            comps.second = 0
+            return calendar.date(from: comps) ?? nextDay
+        }()
+
+        var seen = Set<String>()
+        var planned: [PlannedNotification] = []
+        for fact in upcoming {
+            let id = "dowse.date.\(fact.fileID).\(fact.kind.rawValue).\(fact.isoDate)"
+            guard seen.insert(id).inserted, let target = fact.parsedDate else { continue }
+            guard let sevenBeforeRaw = calendar.date(byAdding: .day, value: -7, to: target) else { continue }
+            var comps = calendar.dateComponents([.year, .month, .day], from: sevenBeforeRaw)
+            comps.hour = 9
+            comps.minute = 0
+            comps.second = 0
+            let sevenBefore = calendar.date(from: comps) ?? sevenBeforeRaw
+            let fireDate = sevenBefore > now ? sevenBefore : tomorrowMorning
+
+            let title = showDocumentNames ? fact.fileName : "Upcoming date"
+            let body = showDocumentNames
+                ? "\(fact.kind.label) \(fact.displayDate)"
+                : "A document has an upcoming \(fact.kind.label.lowercased()) date (\(fact.displayDate))."
+
+            planned.append(PlannedNotification(
+                identifier: id,
+                title: title,
+                body: body,
+                fireDate: fireDate,
+                fileID: fact.fileID,
+                path: fact.path,
+                pageNumber: fact.pageNumber,
+                sentence: fact.sentence
+            ))
+        }
+        sender.schedule(planned)
+        return planned
     }
 }
