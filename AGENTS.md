@@ -1,6 +1,6 @@
 # Dowse — Agent & Engineering Context (`AGENTS.md`)
 
-Complete, up-to-date reference for any coding agent or contributor working on **Dowse** (`github.com/shivambhotika/local-mac-brain`, branch `milestone-3-index-models`, HEAD after `537e116`).
+Complete, up-to-date reference for any coding agent or contributor working on **Dowse** (`github.com/shivambhotika/local-mac-brain`, branch `finish-remaining`).
 
 > **Workspace Warning:** Always work in `~/Developer/local-mac-brain` (clean local clone). **Do NOT edit** `~/Desktop/local-mac-brain` — it is iCloud-synced and breaks `.git/index` and SwiftPM locks.
 
@@ -65,7 +65,8 @@ A free, open-source (MIT), local-first macOS app (plus companion server, iOS app
   - **Ask & Inference:** `Engine/Ask/AskEngine.swift` (strict citation verification & honest abstention gate), `Engine/Inference/AppleFoundationModelProvider.swift` (Tier 0 macOS 26+ `FoundationModels` + extractive fallback).
   - **Watch & Indexing:** `Engine/Watch/IndexingCoordinator.swift` (shallow-first Pass-1 scan depth `0..3`, iCloud `dataless` metadata-only registration), `Engine/Watch/Exclusions.swift` (`IndexingPriority` tiers + dev build exclusions).
   - **Ledger & MCP:** `Engine/Actions/ActionLedger.swift`, `Engine/MCP/MCPAuditLog.swift`, `Engine/MCP/MCPProposals.swift`.
-- **`DowseServer/` (`dowse-server`, v1.3.0)** — Standalone `Network.framework` HTTP companion server (default port `7842`, sessions in `~/Library/Application Support/Dowse/sessions.json` with `NSLock`, Tailscale IPv4 detection `100.64.0.0/10`).
+- **`CompanionCore/`** — Foundation + CryptoKit shared library (`PairingLink`, `PairingManager`, `SessionStore` with SHA-256 hashed tokens & `0600` permissions, `HTTPRequestParser`, `AddressPicker`).
+- **`DowseServer/` (`dowse-server`, v2.0.0)** — Standalone `Network.framework` pinned **HTTPS** companion server (persistent self-signed RSA-2048 cert stored with `0600` permissions and imported memory-only via `kSecImportToMemoryOnly`, `--managed` JSON-line stdin/stdout control, `--support-dir`, single-use 5-minute pairing with 5-attempt lockout, Bonjour `_dowse._tcp` advertising only `serverID`, chunked `Range` streaming, RFC 5987 `Content-Disposition`, `Host` validation, no `--code` CLI flag).
 - **`DowseMCP/` (`dowse-mcp`)** — Read-only stdio JSON-RPC 2.0 MCP server (`search`, `ask`, `get_file_text`, `list_recent`, `get_project_context`, `propose_move`, `propose_trash`).
 - **`Companion/iOS/DowseMobile/`** — Native SwiftUI iOS app (`com.dowsemac.mobile`, installed on Asha's iPhone 17): Search (debounced, category pills, `iCloud` badge, memory feedback, proper `HTTP 202` handling), **Vault** (`EssentialsVault.swift`, Face ID / Touch ID / passcode via `LocalAuthentication`, `FileProtectionType.completeUnlessOpen` offline cache), Ask, Connection.
 - **`Companion/Android/`** — Jetpack Compose Material 3 app: live debounced search (`160 ms`), filter chips, category/`iCloud` badges, `&q=` memory tracking, Ask, Connection.
@@ -84,6 +85,7 @@ A free, open-source (MIT), local-first macOS app (plus companion server, iOS app
 | `schema-v4` | `chunks.line_start`, `chunks.line_end` | Line-range citations for text/code |
 | `schema-v5-semantic-intelligence` | `file_entities` (`file_id`, `category`, `entity_type`, `entity_value`), `interaction_events` (`id`, `query_norm`, `query_tokens`, `file_id`, `action`, `created_at`) | Precomputed doc categories/entities + local personal memory (cleans orphan `chunks` with `foreignKeyChecks: .deferred`) |
 | `schema-v6-icloud-cache` | `files.is_icloud_offloaded` | Cached ubiquity status to avoid per-hit APFS `stat` calls |
+| `schema-v7-dated-facts` | `dated_facts`, `dated_fact_dismissals` | Verified Document Radar dates (`expires`, `renews`, `payment_due`, `ends`) with persistent dismissals across reindex |
 
 ---
 
@@ -125,8 +127,8 @@ codesign --force --deep --sign - "$APP_DIR" && \
 codesign --verify --deep --strict "$APP_DIR" && \
 hdiutil create -volname "Dowse" -srcfolder "$APP_DIR" -ov -format UDZO "$HOME/Developer/Dowse-Release/Dowse-1.0.0-arm64.dmg"
 
-# 3. Launch Mac app + companion server simultaneously (lock-safe)
-open -a "$APP_DIR" && "$APP_DIR/Contents/MacOS/dowse-server" --port 7842 --code 482917
+# 3. Run standalone companion server (prints ephemeral 6-digit pairing code to stdout; --code removed)
+"$APP_DIR/Contents/MacOS/dowse-server" --port 7842 --support-dir "$HOME/Library/Application Support/Dowse"
 
 # 4. Build & install iOS Companion on paired iPhone 17
 cd "$REPO/Companion/iOS" && /opt/homebrew/bin/xcodegen generate && \
