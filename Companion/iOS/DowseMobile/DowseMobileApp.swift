@@ -18,8 +18,8 @@ struct DowseMobileApp: App {
                     MainTabView(client: client, vault: vault)
                         .tint(oreGold)
                 } else {
-                    PairingView(client: client)
-                        .tint(oreGold)
+                    PairingWelcomeView(client: client)
+                        .tint(MobileTheme.oreText)
                 }
             }
             .onOpenURL { url in
@@ -66,111 +66,6 @@ struct DowseMobileApp: App {
     }
 }
 
-struct PairingView: View {
-    @ObservedObject var client: DowseCompanionClient
-    @State private var code = ""
-    @State private var showManualEntry = false
-    @State private var errorText: String?
-    @State private var isPairing = false
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 18) {
-                Spacer()
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 44, weight: .light))
-                    .foregroundStyle(oreGold)
-                Text("Find anything on your Mac, from your phone.")
-                    .font(.title2.bold())
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal)
-                Text("Dowse on your Mac > Settings > Phone")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-
-                if showManualEntry {
-                    VStack(spacing: 12) {
-                        TextField("https://192.168.1.10:7842", text: $client.serverURL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.URL)
-                            .padding()
-                            .background(Color(.secondarySystemBackground))
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-
-                        TextField("6-digit pairing code", text: $code)
-                            .keyboardType(.numberPad)
-                            .font(.system(.title3, design: .monospaced))
-                            .padding()
-                            .background(Color(.secondarySystemBackground))
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                    }
-                    .padding(.horizontal)
-
-                    if let errorText {
-                        Text(errorText)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal)
-                    }
-
-                    Button {
-                        Task {
-                            isPairing = true
-                            errorText = nil
-                            do {
-                                try await client.pair(code: code)
-                            } catch {
-                                errorText = error.localizedDescription
-                            }
-                            isPairing = false
-                        }
-                    } label: {
-                        Text(isPairing ? "Connecting…" : "Connect")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .padding()
-                            .background(oreGold)
-                            .foregroundStyle(Color(red: 0x1A/255, green: 0x14/255, blue: 0x08/255))
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                    }
-                    .padding(.horizontal)
-                    .disabled(isPairing || code.filter(\.isNumber).count < 6)
-                } else {
-                    VStack(spacing: 10) {
-                        Text("Point your iPhone Camera at the QR code on your Mac to open Dowse and connect.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal)
-
-                        Button {
-                            showManualEntry = true
-                        } label: {
-                            Text("Enter Code Instead")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity)
-                                .padding()
-                                .background(oreGold)
-                                .foregroundStyle(Color(red: 0x1A/255, green: 0x14/255, blue: 0x08/255))
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
-                        }
-                        .padding(.horizontal)
-                    }
-                }
-
-                Spacer()
-                Text("Pinned local HTTPS · Zero cloud · 30-day revocable token")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                    .padding(.bottom, 16)
-            }
-            .navigationTitle("Dowse")
-        }
-    }
-}
-
 struct MainTabView: View {
     @ObservedObject var client: DowseCompanionClient
     @ObservedObject var vault: EssentialsVault
@@ -179,12 +74,10 @@ struct MainTabView: View {
         TabView {
             SearchTabView(client: client)
                 .tabItem { Label("Search", systemImage: "magnifyingglass") }
-            VaultTabView(client: client, vault: vault)
-                .tabItem { Label("Vault", systemImage: "lock.shield") }
             AskTabView(client: client)
                 .tabItem { Label("Ask", systemImage: "text.bubble") }
-            SettingsTabView(client: client)
-                .tabItem { Label("Connection", systemImage: "network") }
+            VaultTabView(client: client, vault: vault)
+                .tabItem { Label("Vault", systemImage: "lock.shield") }
         }
     }
 }
