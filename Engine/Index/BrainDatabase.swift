@@ -142,6 +142,30 @@ public final class BrainDatabase: @unchecked Sendable {
             // APFS/ubiquity resourceValues() stat calls.
             try db.execute(sql: "ALTER TABLE files ADD COLUMN is_icloud_offloaded INTEGER NOT NULL DEFAULT 0;")
         }
+        migrator.registerMigration("schema-v7-dated-facts") { db in
+            try db.execute(sql: """
+                CREATE TABLE IF NOT EXISTS dated_facts (
+                    id TEXT PRIMARY KEY,
+                    file_id TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+                    fact_kind TEXT NOT NULL,
+                    fact_date TEXT NOT NULL,
+                    page_number INTEGER,
+                    sentence TEXT NOT NULL,
+                    file_mtime REAL NOT NULL,
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_dated_facts_file ON dated_facts(file_id);
+                CREATE INDEX IF NOT EXISTS idx_dated_facts_date ON dated_facts(fact_date);
+                CREATE TABLE IF NOT EXISTS dated_fact_dismissals (
+                    file_id TEXT NOT NULL,
+                    fact_kind TEXT NOT NULL,
+                    fact_date TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    PRIMARY KEY (file_id, fact_kind, fact_date)
+                );
+                """)
+        }
         try migrator.migrate(queue)
     }
 

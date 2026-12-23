@@ -623,7 +623,16 @@ final class CompanionServer: @unchecked Sendable {
                     "category": r.category, "printedDate": r.printedDate as Any, "isICloudOffloaded": r.isICloudOffloaded
                 ]
             }
-            sendJSON(connection, object: ["triage": triage, "radar": radar])
+            let datedStore = DatedFactStore(database: database)
+            let comingUp = datedStore.upcoming(limit: 25).map { f -> [String: Any] in
+                [
+                    "id": f.id, "fileID": f.fileID, "fileName": f.fileName, "path": f.path,
+                    "kind": f.kind.rawValue, "kindLabel": f.kind.label, "date": f.isoDate,
+                    "displayDate": f.displayDate, "pageNumber": f.pageNumber as Any,
+                    "sentence": f.sentence
+                ]
+            }
+            sendJSON(connection, object: ["triage": triage, "radar": radar, "comingUp": comingUp])
 
         case ("POST", "/api/event"):
             guard let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any],
