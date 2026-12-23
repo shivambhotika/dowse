@@ -1,0 +1,1 @@
+warm-open median: 117 ms over 10 samples

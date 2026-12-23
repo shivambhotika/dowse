@@ -1,0 +1,35 @@
+starting command-bar-dark
+command-bar-dark: using view-rendered capture (materials approximated)
+captured command-bar-dark
+action-panel-dark: using view-rendered capture (materials approximated)
+captured action-panel-dark
+starting main-window-dark
+main-window-dark: using view-rendered capture (materials approximated)
+captured main-window-dark
+starting undo-sheet-dark
+undo-sheet-dark: using view-rendered capture (materials approximated)
+captured undo-sheet-dark
+starting first-run-dark
+first-run-dark: using view-rendered capture (materials approximated)
+captured first-run-dark
+starting settings-dark
+settings-network-dark: using view-rendered capture (materials approximated)
+captured settings-network-dark
+starting command-bar-light
+command-bar-light: using view-rendered capture (materials approximated)
+captured command-bar-light
+action-panel-light: using view-rendered capture (materials approximated)
+captured action-panel-light
+starting main-window-light
+main-window-light: using view-rendered capture (materials approximated)
+captured main-window-light
+starting undo-sheet-light
+undo-sheet-light: using view-rendered capture (materials approximated)
+captured undo-sheet-light
+starting first-run-light
+first-run-light: using view-rendered capture (materials approximated)
+captured first-run-light
+starting settings-light
+settings-network-light: using view-rendered capture (materials approximated)
+captured settings-network-light
+fixture run complete
