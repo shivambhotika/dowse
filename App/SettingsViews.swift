@@ -25,7 +25,7 @@ struct DowseSettingsView: View {
             MCPSettingsTab(state: state)
                 .tabItem { Label("Agents", systemImage: "terminal") }
 
-            PhoneTailscaleSettingsTab()
+            PhoneTailscaleSettingsTab(state: state)
                 .tabItem { Label("Phone", systemImage: "iphone") }
 
             StorageSettingsTab(state: state)
@@ -256,160 +256,11 @@ private struct MCPSettingsTab: View {
 /// Manages the companion `dowse-server` process for iOS, Android, and Phone Web App
 /// access over home Wi-Fi or Tailscale (off by default).
 @MainActor
-private final class CompanionServerController: ObservableObject {
-    @Published var isRunning = false
-    @Published var pairingCode = String(format: "%06d", Int.random(in: 100_000...999_999))
-    @Published var serverURL = "Not running"
-    @Published var errorText: String?
-    private var process: Process?
-
-    func toggle() {
-        if isRunning { stop() } else { start() }
-    }
-
-    func start() {
-        let sibling = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("dowse-server").path
-            ?? "/Applications/Dowse.app/Contents/MacOS/dowse-server"
-        guard FileManager.default.fileExists(atPath: sibling) else {
-            errorText = "dowse-server binary not found beside app."
-            return
-        }
-        pairingCode = String(format: "%06d", Int.random(in: 100_000...999_999))
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: sibling)
-        proc.arguments = ["--port", "7842", "--code", pairingCode]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            guard !data.isEmpty,
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let url = obj["url"] as? String else { return }
-            Task { @MainActor in
-                self?.serverURL = url
-            }
-        }
-        do {
-            try proc.run()
-            self.process = proc
-            self.isRunning = true
-            self.errorText = nil
-        } catch {
-            self.errorText = error.localizedDescription
-        }
-    }
-
-    func stop() {
-        process?.terminate()
-        process = nil
-        isRunning = false
-        serverURL = "Not running"
-    }
-}
-
 private struct PhoneTailscaleSettingsTab: View {
-    @StateObject private var server = CompanionServerController()
+    @ObservedObject var state: DowseAppState
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Phone & Tailscale Access")
-                        .font(DesignSystem.windowTitleFont)
-                    Text("Access your Mac's files on the go from iOS, Android, or any mobile browser over Wi-Fi or Tailscale.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                if server.isRunning {
-                    Button("Stop Server") { server.stop() }
-                        .buttonStyle(.bordered)
-                } else {
-                    Button("Start Companion Server") { server.start() }
-                        .buttonStyle(.borderedProminent)
-                }
-            }
-
-            GroupBox {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text("Status")
-                        Spacer()
-                        Text(server.isRunning ? "Running (read-only)" : "Off")
-                            .font(DesignSystem.monoFont)
-                            .foregroundStyle(server.isRunning ? .green : .secondary)
-                    }
-                    Divider()
-                    HStack {
-                        Text("Tailscale / Local URL")
-                        Spacer()
-                        Text(server.serverURL)
-                            .font(DesignSystem.monoFont)
-                            .textSelection(.enabled)
-                        if server.isRunning {
-                            Button("Copy") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(server.serverURL, forType: .string)
-                            }
-                            .controlSize(.small)
-                        }
-                    }
-                    Divider()
-                    HStack {
-                        Text("6-digit pairing code")
-                        Spacer()
-                        Text(server.isRunning ? server.pairingCode : "—")
-                            .font(.system(size: 16, weight: .bold, design: .monospaced))
-                            .foregroundStyle(DesignSystem.accentText)
-                            .textSelection(.enabled)
-                    }
-                    if server.isRunning,
-                       let qrImage = Self.makeQRCode(from: "dowse://pair?url=\(server.serverURL)&code=\(server.pairingCode)") {
-                        Divider()
-                        HStack(spacing: 16) {
-                            Image(nsImage: qrImage)
-                                .interpolation(.none)
-                                .resizable()
-                                .frame(width: 112, height: 112)
-                                .padding(6)
-                                .background(Color.white)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Scan to pair iPhone or Android")
-                                    .font(.system(size: 13, weight: .semibold))
-                                Text("Points straight to \(server.serverURL) with your 6-digit code. Zero cloud.")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-                .padding(8)
-            }
-
-            if let errorText = server.errorText {
-                Text(errorText).font(.system(size: 12)).foregroundStyle(.red)
-            }
-
-            Text("Leave your Mac awake and connected to Tailscale (`100.x.y.z:7842`) to search, ask cited questions, and download files from iOS or Android anywhere. Paired tokens expire after 30 days.")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-            Spacer()
-        }
-        .padding(20)
-        .background(DesignSystem.canvas)
-    }
-
-    private static func makeQRCode(from string: String) -> NSImage? {
-        let filter = CIFilter.qrCodeGenerator()
-        filter.setValue(Data(string.utf8), forKey: "inputMessage")
-        filter.setValue("M", forKey: "inputCorrectionLevel")
-        guard let output = filter.outputImage else { return nil }
-        let scaled = output.transformed(by: CGAffineTransform(scaleX: 6, y: 6))
-        let rep = NSCIImageRep(ciImage: scaled)
-        let image = NSImage(size: rep.size)
-        image.addRepresentation(rep)
-        return image
+        PhonePairingView(controller: state.companionServer)
     }
 }
 
@@ -620,30 +471,4 @@ private struct ShortcutsSettingsTab: View {
 }
 
 
-private struct PhoneSettingsTab: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            Text("Phone").font(DesignSystem.windowTitleFont)
-            Text("Use Dowse on your phone to search, ask, and send items to the Mac Inbox.")
-                .foregroundStyle(.secondary)
-            Divider()
-            HStack(alignment: .top, spacing: 14) {
-                Image(systemName: "laptopcomputer.and.iphone")
-                    .font(.system(size: 28, weight: .light)).foregroundStyle(DesignSystem.accentText)
-                    .symbolRenderingMode(.monochrome)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Pairing unavailable").font(.headline)
-                    Text("This build has no local pairing service. Open the sample library on iOS or Android to explore the companion.")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-            }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
-            Spacer()
-        }
-        .padding(20)
-        .background(DesignSystem.canvas)
-    }
-}
+

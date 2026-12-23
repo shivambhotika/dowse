@@ -68,6 +68,7 @@ public final class DowseAppState: ObservableObject {
     public let ledger: ActionLedger
     public let bookmarkStore: FolderBookmarkStore
     public let storageMaintenance: StorageMaintenance
+    let companionServer = CompanionServerController()
     let searchEngine: SearchEngine
     let hybridSearch: HybridSearch
     let unifiedSearch: UnifiedSearch
