@@ -129,6 +129,39 @@ class DowseApiClient(
         captured ?: throw CompanionException("Can't reach your Mac.")
     }
 
+    suspend fun pairWithSecret(addresses: List<String>, secret: String, fingerprint: String): Pair<String, String> = withContext(Dispatchers.IO) {
+        var lastError: Exception = CompanionException("Can't reach your Mac.")
+        for (addr in addresses) {
+            val base = addr.trim().trimEnd('/')
+            if (!base.lowercase().startsWith("https://")) continue
+            try {
+                val conn = openPinned("$base/api/pair", fingerprint)
+                conn.requestMethod = "POST"
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.doOutput = true
+                val body = JSONObject().put("secret", secret).put("deviceName", android.os.Build.MODEL).put("deviceType", "android")
+                conn.outputStream.use { it.write(body.toString().toByteArray()) }
+                val status = conn.responseCode
+                val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+                val text = stream?.bufferedReader()?.readText().orEmpty()
+                if (status != 200) {
+                    val msg = runCatching { JSONObject(text).optString("message") }.getOrNull().takeUnless { it.isNullOrBlank() } ?: "Pairing failed."
+                    throw CompanionException(msg, status)
+                }
+                val json = JSONObject(text)
+                val newToken = json.getString("token")
+                val host = json.optString("host", "Mac")
+                serverUrl = base
+                token = newToken
+                pinnedFingerprint = json.optString("fingerprint", fingerprint)
+                return@withContext Pair(newToken, host)
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        throw lastError
+    }
+
     suspend fun pair(code: String, confirmedFingerprint: String? = null): Pair<String, String> = withContext(Dispatchers.IO) {
         val fp = (confirmedFingerprint ?: pinnedFingerprint).orEmpty()
         if (fp.isEmpty()) throw CompanionException("Confirm your Mac's security code first.")

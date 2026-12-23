@@ -823,6 +823,7 @@ struct InboxView: View {
     @State private var moveEditor: DoChoreEditor?
     @State private var isMoving = false
     @State private var comingUp = DatedFactStore.GroupedFacts(overdue: [], next30Days: [], later: [])
+    @State private var showingPhonePairing = false
     @AppStorage("dowse.dismissedPhoneBanner") private var dismissedPhoneBanner = false
 
     var body: some View {
@@ -1019,6 +1020,22 @@ struct InboxView: View {
             loadSuggestions()
             loadComingUp()
         }
+        .sheet(isPresented: $showingPhonePairing, onDismiss: {
+            if state.companionServer.isPairing {
+                state.companionServer.cancelPairing()
+            }
+        }) {
+            VStack(spacing: 0) {
+                PhonePairingView(
+                    controller: state.companionServer,
+                    compactForOnboarding: true,
+                    onDone: { showingPhonePairing = false }
+                )
+            }
+            .padding(16)
+            .frame(width: 440, height: 480)
+            .background(DesignSystem.canvas)
+        }
         .sheet(isPresented: Binding(get: { moveEditor != nil }, set: { if !$0 { moveEditor = nil } })) {
             DoEditorView(
                 editor: $moveEditor,
@@ -1103,6 +1120,7 @@ struct InboxView: View {
             }
             Spacer()
             Button("Connect") {
+                showingPhonePairing = true
                 state.companionServer.startPairing()
             }
             .buttonStyle(DesignSystem.PrimaryButtonStyle())

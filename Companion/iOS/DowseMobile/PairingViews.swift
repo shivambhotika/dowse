@@ -12,8 +12,11 @@ struct PairingWelcomeView: View {
     @State private var errorText: String?
 
     private var scannerSupported: Bool {
-        DataScannerViewController.isSupported && DataScannerViewController.isAvailable
+        DataScannerViewController.isSupported
     }
+
+    @State private var cameraDenied = false
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         NavigationStack {
@@ -51,13 +54,29 @@ struct PairingWelcomeView: View {
                 VStack(spacing: 12) {
                     Button(scannerSupported ? "Scan QR Code" : "Enter Code Instead") {
                         if scannerSupported {
-                            showScanner = true
+                            requestCameraAndScan()
                         } else {
                             showManual = true
                         }
                     }
                     .buttonStyle(PrimaryGoldButtonStyle())
                     .disabled(isConnecting)
+
+                    if cameraDenied {
+                        VStack(spacing: 6) {
+                            Text("Camera access is turned off. Allow it in Settings to scan the QR code.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                            Button("Open Settings") {
+                                if let url = URL(string: UIApplication.openSettingsURLString) {
+                                    UIApplication.shared.open(url)
+                                }
+                            }
+                            .frame(minHeight: 44)
+                            .foregroundStyle(MobileTheme.oreText)
+                        }
+                    }
 
                     if scannerSupported {
                         Button("Enter Code Instead") {
@@ -87,6 +106,12 @@ struct PairingWelcomeView: View {
             .sheet(isPresented: $showManual) {
                 ManualPairingSheet(client: client)
             }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    let status = AVCaptureDevice.authorizationStatus(for: .video)
+                    cameraDenied = (status == .denied || status == .restricted)
+                }
+            }
             .confirmationDialog(
                 "Connect to \(pendingQR?.macName ?? "Mac")?",
                 isPresented: Binding(get: { pendingQR != nil }, set: { if !$0 { pendingQR = nil } }),
@@ -99,6 +124,24 @@ struct PairingWelcomeView: View {
                 }
                 Button("Cancel", role: .cancel) { pendingQR = nil }
             }
+        }
+    }
+
+    private func requestCameraAndScan() {
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            cameraDenied = false
+            showScanner = true
+        case .notDetermined:
+            Task {
+                let granted = await AVCaptureDevice.requestAccess(for: .video)
+                cameraDenied = !granted
+                if granted { showScanner = true }
+            }
+        case .denied, .restricted:
+            cameraDenied = true
+        @unknown default:
+            showManual = true
         }
     }
 

@@ -166,9 +166,9 @@ private struct MCPSettingsTab: View {
             }
 
             if let statusText {
-                Text(statusText)
+                Label(statusText, systemImage: isErrorStatus ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                     .font(.system(size: 12))
-                    .foregroundStyle(statusText.hasPrefix("Failed") ? .red : .green)
+                    .foregroundStyle(isErrorStatus ? .red : .green)
             }
 
             if !proposals.isEmpty {

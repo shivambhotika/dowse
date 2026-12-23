@@ -184,14 +184,48 @@ fun DowseCompanionRoot(
 
     if (pendingUri != null) {
         val name = pendingUri.getQueryParameter("name") ?: "Mac"
+        val addresses = pendingUri.getQueryParameters("u").filter { it.isNotBlank() }
+        val secret = pendingUri.getQueryParameter("s").orEmpty()
+        val fp = pendingUri.getQueryParameter("fp").orEmpty()
+        val scope = rememberCoroutineScope()
+        var isLinking by remember(pendingUri) { mutableStateOf(false) }
+        var linkError by remember(pendingUri) { mutableStateOf<String?>(null) }
+
         AlertDialog(
-            onDismissRequest = onClearPendingUri,
+            onDismissRequest = { if (!isLinking) onClearPendingUri() },
             title = { Text("Connect to $name?") },
-            text = { Text("Open Dowse on your Mac > Settings > Phone to use the 6-digit code if needed.") },
+            text = {
+                Column {
+                    Text("Search your Mac's files over an encrypted local connection.")
+                    if (linkError != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(linkError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !isLinking, onClick = onClearPendingUri) { Text("Cancel") }
+            },
             confirmButton = {
-                TextButton(onClick = {
-                    onClearPendingUri()
-                }) { Text("OK") }
+                TextButton(
+                    enabled = !isLinking && addresses.isNotEmpty() && secret.isNotBlank() && fp.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            isLinking = true
+                            linkError = null
+                            try {
+                                val (tok, host) = client.pairWithSecret(addresses, secret, fp)
+                                macHost = host
+                                onPersist(client.serverUrl, host, tok, client.pinnedFingerprint)
+                                paired = true
+                                onClearPendingUri()
+                            } catch (e: Exception) {
+                                linkError = e.message ?: "Can't reach $name."
+                            }
+                            isLinking = false
+                        }
+                    }
+                ) { Text(if (isLinking) "Connecting…" else "Connect") }
             }
         )
     }

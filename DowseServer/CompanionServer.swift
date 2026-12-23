@@ -684,15 +684,35 @@ final class CompanionServer: @unchecked Sendable {
                 ]
             }
             let datedStore = DatedFactStore(database: database)
-            let comingUp = datedStore.upcoming(limit: 25).map { f -> [String: Any] in
-                [
-                    "id": f.id, "fileID": f.fileID, "fileName": f.fileName, "path": f.path,
+            let grouped = datedStore.upcomingGrouped(limitPerGroup: 15)
+            func serializeFact(_ f: DatedFact) -> [String: Any] {
+                let comps = (f.path as NSString).deletingLastPathComponent.split(separator: "/").map(String.init)
+                let anchors = ["Documents", "Downloads", "Desktop", "Pictures", "Movies", "Music"]
+                let friendly: String
+                if let idx = comps.firstIndex(where: { anchors.contains($0) }) {
+                    friendly = comps[idx...].prefix(3).joined(separator: " › ")
+                } else {
+                    friendly = comps.suffix(2).joined(separator: " › ")
+                }
+                return [
+                    "id": f.id, "fileID": f.fileID, "fileName": f.fileName,
+                    "friendlyLocation": friendly.isEmpty ? "Mac" : friendly,
                     "kind": f.kind.rawValue, "kindLabel": f.kind.label, "date": f.isoDate,
                     "displayDate": f.displayDate, "pageNumber": f.pageNumber as Any,
                     "sentence": f.sentence
                 ]
             }
-            sendJSON(connection, object: ["triage": triage, "radar": radar, "comingUp": comingUp])
+            let comingUp = (grouped.overdue + grouped.next30Days + grouped.later).map(serializeFact)
+            sendJSON(connection, object: [
+                "triage": triage,
+                "radar": radar,
+                "comingUp": comingUp,
+                "comingUpGroups": [
+                    "overdue": grouped.overdue.map(serializeFact),
+                    "next30Days": grouped.next30Days.map(serializeFact),
+                    "later": grouped.later.map(serializeFact)
+                ]
+            ])
 
         case ("POST", "/api/event"):
             guard let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any],

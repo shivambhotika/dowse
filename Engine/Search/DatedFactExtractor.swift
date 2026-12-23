@@ -254,10 +254,12 @@ public struct DatedFactStore: Sendable {
         return factsAdded
     }
 
-    /// Continues in batches until every indexed file is scanned or `isPaused()` returns true.
+    /// Continues in batches until every indexed file is scanned, `isPaused()` returns true,
+    /// or a batch makes no progress (preventing infinite loops if SQLite writes fail).
     @discardableResult
     public func refreshAll(batchSize: Int = 200, isPaused: () -> Bool = { false }) -> Int {
         var total = 0
+        var lastPending = Int.max
         while !isPaused() {
             let pending: Int = (try? database.queue.read { db in
                 try Int.fetchOne(db, sql: """
@@ -268,7 +270,8 @@ public struct DatedFactStore: Sendable {
                       AND (s.file_id IS NULL OR s.file_mtime != f.modified_at)
                     """) ?? 0
             }) ?? 0
-            if pending == 0 { break }
+            if pending == 0 || pending >= lastPending { break }
+            lastPending = pending
             total += refresh(limit: batchSize, isPaused: isPaused)
         }
         return total

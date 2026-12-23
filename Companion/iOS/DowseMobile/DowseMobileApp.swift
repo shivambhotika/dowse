@@ -196,6 +196,7 @@ struct SearchTabView: View {
     @State private var statusText = "Ready"
     @State private var alertMessage: String?
     @State private var searchTask: Task<Void, Never>?
+    @State private var showSettings = false
 
     private let kinds: [(id: String, label: String)] = [
         ("all", "All"), ("pdf", "PDFs"), ("doc", "Docs"), ("img", "Images"), ("code", "Code")
@@ -289,6 +290,19 @@ struct SearchTabView: View {
                 Text(alertMessage ?? "")
             }
             .navigationTitle("Dowse")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showSettings = true
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
+                    .accessibilityLabel("Settings")
+                }
+            }
+            .sheet(isPresented: $showSettings) {
+                SettingsTabView(client: client)
+            }
         }
     }
 
@@ -305,8 +319,7 @@ struct SearchTabView: View {
         let lower = ext.lowercased()
         let tint: Color = lower == "pdf" ? .red : (["png","jpg","jpeg","heic"].contains(lower) ? .indigo : (["swift","py","js","ts","cpp","kt"].contains(lower) ? .green : .blue))
         let badge = lower.isEmpty ? "FILE" : String(lower.prefix(4)).uppercased()
-        let shortDir = (path as NSString).deletingLastPathComponent
-            .replacingOccurrences(of: "/Users/", with: "~/")
+        let shortDir = MobileTheme.friendlyLocation(path: path)
         let sizeStr = byteSize.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
         return HStack(alignment: .top, spacing: 10) {
             Text(badge)
@@ -320,7 +333,7 @@ struct SearchTabView: View {
                     Text(name).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
                     Spacer()
                     if let p = pageNumber {
-                        Text("p. \(p)").font(.caption.monospaced()).foregroundStyle(oreGold)
+                        Text("Page \(p)").font(.caption.monospaced()).foregroundStyle(MobileTheme.oreText)
                     }
                 }
                 if categoryLabel != nil || isICloudOffloaded {
@@ -330,8 +343,8 @@ struct SearchTabView: View {
                                 .font(.caption2.weight(.semibold))
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(oreGold.opacity(0.18))
-                                .foregroundStyle(oreGold)
+                                .background(MobileTheme.oreFill.opacity(0.18))
+                                .foregroundStyle(MobileTheme.oreText)
                                 .clipShape(Capsule())
                         }
                         if isICloudOffloaded {
