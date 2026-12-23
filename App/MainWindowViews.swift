@@ -491,6 +491,12 @@ struct LibraryBrowserView: View {
     @State private var isLoading = true
     @State private var loadFailed = false
     @State private var reloadTask: Task<Void, Never>?
+    @State private var collections: [FileCollection] = []
+    @State private var selectedCollectionID: String?
+    @State private var showingNewCollection = false
+    @State private var newCollectionName = ""
+    @State private var shelfIDs: [String] = []
+    @State private var showingShelf = false
 
     enum ViewMode: String, CaseIterable {
         case grid = "Grid"
@@ -520,6 +526,64 @@ struct LibraryBrowserView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                if !shelfIDs.isEmpty {
+                    Button("\(DesignSystem.countString(shelfIDs.count, singular: "file")) on shelf") {
+                        showingShelf = true
+                    }
+                    .controlSize(.small)
+                    .popover(isPresented: $showingShelf) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("File Shelf").font(.headline)
+                                Spacer()
+                                Button("Clear") {
+                                    FileShelfStore(database: state.database).clear()
+                                    shelfIDs = []
+                                    showingShelf = false
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+                            }
+                            Divider()
+                            ForEach(shelfIDs, id: \.self) { fid in
+                                HStack {
+                                    Text(fid).font(DesignSystem.monoFont).lineLimit(1)
+                                    Spacer()
+                                    Button("Remove") {
+                                        FileShelfStore(database: state.database).remove(fileID: fid)
+                                        shelfIDs = FileShelfStore(database: state.database).listIDs()
+                                    }
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(.red)
+                                }
+                            }
+                        }
+                        .padding(14)
+                        .frame(width: 280)
+                    }
+                }
+                if let sel = selectedItem {
+                    Menu {
+                        Button("Add to Shelf") {
+                            FileShelfStore(database: state.database).add(fileID: sel.id)
+                            shelfIDs = FileShelfStore(database: state.database).listIDs()
+                        }
+                        if !collections.isEmpty {
+                            Divider()
+                            ForEach(collections) { col in
+                                Button("Add to “\(col.name)”") {
+                                    CollectionStore(database: state.database).add(fileID: sel.id, to: col.id)
+                                    collections = CollectionStore(database: state.database).list()
+                                }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "plus.circle")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Add selected file to Shelf or Collection")
+                }
                 TextField("Search text, filename…", text: $searchText)
                     .textFieldStyle(.roundedBorder)
                     .frame(minWidth: 140, maxWidth: 240)
@@ -539,8 +603,9 @@ struct LibraryBrowserView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(spaces) { space in
-                        let active = selectedSpaceID == space.id
+                        let active = selectedCollectionID == nil && selectedSpaceID == space.id
                         Button {
+                            selectedCollectionID = nil
                             selectedSpaceID = space.id
                         } label: {
                             HStack(spacing: 5) {
@@ -560,9 +625,57 @@ struct LibraryBrowserView: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    Divider().frame(height: 18)
+                    ForEach(collections) { col in
+                        let active = selectedCollectionID == col.id
+                        Button {
+                            selectedCollectionID = active ? nil : col.id
+                            reload()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "tray.full").font(.system(size: 10.5))
+                                Text("\(col.name) (\(col.fileCount))").font(.system(size: 12, weight: active ? .semibold : .medium))
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(active ? DesignSystem.ore.opacity(0.18) : Color.primary.opacity(0.04))
+                            .foregroundStyle(active ? DesignSystem.accentText : .secondary)
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button("Delete Collection (keeps files)", role: .destructive) {
+                                CollectionStore(database: state.database).delete(id: col.id)
+                                if selectedCollectionID == col.id { selectedCollectionID = nil }
+                                collections = CollectionStore(database: state.database).list()
+                                reload()
+                            }
+                        }
+                    }
+                    Button {
+                        newCollectionName = ""
+                        showingNewCollection = true
+                    } label: {
+                        Label("New Collection", systemImage: "plus")
+                            .font(.system(size: 11.5))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 20)
                 .padding(.bottom, 10)
+            }
+            .alert("New Collection", isPresented: $showingNewCollection) {
+                TextField("Collection name", text: $newCollectionName)
+                Button("Create") {
+                    CollectionStore(database: state.database).create(name: newCollectionName)
+                    collections = CollectionStore(database: state.database).list()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Groups files without moving or copying them.")
             }
 
             Divider().overlay(DesignSystem.hairline)
@@ -677,6 +790,8 @@ struct LibraryBrowserView: View {
         .background(DesignSystem.canvas)
         .onAppear {
             spaces = SmartSpaceStore.all(database: state.database)
+            collections = CollectionStore(database: state.database).list()
+            shelfIDs = FileShelfStore(database: state.database).listIDs()
             reload()
         }
         .onChange(of: selectedSpaceID) { _, _ in pageSize = 120; reload() }
@@ -879,6 +994,7 @@ struct InboxView: View {
     @State private var isMoving = false
     @State private var comingUp = DatedFactStore.GroupedFacts(overdue: [], next30Days: [], later: [])
     @State private var showingPhonePairing = false
+    @State private var suggestedRule: RuleSuggestion?
     @AppStorage("dowse.dismissedPhoneBanner") private var dismissedPhoneBanner = false
 
     var body: some View {
@@ -951,6 +1067,27 @@ struct InboxView: View {
 
             if !dismissedPhoneBanner && state.companionServer.devices.isEmpty {
                 phoneBanner
+            }
+
+            if let rule = suggestedRule {
+                HStack(spacing: 12) {
+                    Image(systemName: "arrow.triangle.branch")
+                        .foregroundStyle(DesignSystem.accentText)
+                    Text(rule.reason)
+                        .font(.system(size: 12.5))
+                    Spacer()
+                    Button("Not Now") { suggestedRule = nil }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                    Button("Don't Suggest Again") {
+                        RuleSuggestionEngine(database: state.database).dismiss(signature: rule.signature)
+                        suggestedRule = nil
+                    }
+                    .controlSize(.small)
+                }
+                .padding(10)
+                .background(DesignSystem.ore.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DesignSystem.ore.opacity(0.3)))
             }
 
             if !comingUp.isEmpty {

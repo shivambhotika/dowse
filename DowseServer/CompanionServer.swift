@@ -646,6 +646,20 @@ final class CompanionServer: @unchecked Sendable {
             }
             sendJSON(connection, object: ["collections": cols])
 
+        case ("GET", "/api/collections/items"):
+            guard let id = queryItems.first(where: { $0.name == "id" })?.value else {
+                sendJSON(connection, status: "400 Bad Request", object: ["error": "id is required"])
+                return
+            }
+            let members = CollectionStore(database: database).members(of: id).map { m -> [String: Any] in
+                [
+                    "fileID": m.fileID,
+                    "fileName": m.fileName as Any,
+                    "isAvailable": m.isAvailable
+                ]
+            }
+            sendJSON(connection, object: ["id": id, "items": members])
+
         case ("GET", "/api/essentials"):
             let proactive = ProactiveEngine(database: database)
             let items = proactive.documentRadar(limit: 40)
