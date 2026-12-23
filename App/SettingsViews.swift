@@ -275,28 +275,28 @@ private struct StorageSettingsTab: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Storage & Maintenance")
                         .font(DesignSystem.windowTitleFont)
-                    Text("Caps thumbnails at 500 MB, expires undo snapshots after 14 days, and vacuums SQLite safely.")
+                    Text("Removes undo copies older than 14 days, trims thumbnails over 500 MB, and compacts the index.")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Optimize & Clean Cache") {
+                Button("Free Up Space") {
                     let result = state.storageMaintenance.runMaintenance()
                     let freed = ByteCountFormatter.string(fromByteCount: result.bytesReclaimed, countStyle: .file)
-                    lastResult = "Removed \(result.expiredSnapshotsRemoved) old snapshot(s), \(result.evictedThumbnailsRemoved) thumbnail(s) · Freed \(freed)."
+                    lastResult = "Removed \(DesignSystem.countString(result.expiredSnapshotsRemoved, singular: "old undo copy")), \(DesignSystem.countString(result.evictedThumbnailsRemoved, singular: "thumbnail")) · Freed \(freed)."
                     report = state.storageMaintenance.usageReport()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(DesignSystem.PrimaryButtonStyle())
             }
 
             if let report {
                 GroupBox {
                     VStack(alignment: .leading, spacing: 10) {
-                        row("Search Index (SQLite)", report.indexBytes)
+                        row("Search Index", report.indexBytes)
                         Divider()
-                        row("Write-Ahead Log (WAL)", report.walBytes)
+                        row("Temporary index data", report.walBytes)
                         Divider()
-                        row("Undo Snapshots (APFS clones)", report.snapshotBytes)
+                        row("Undo copies", report.snapshotBytes)
                         Divider()
                         row("Thumbnail Cache (cap 500 MB)", report.thumbnailBytes)
                         Divider()

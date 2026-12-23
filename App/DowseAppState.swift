@@ -161,6 +161,12 @@ public final class DowseAppState: ObservableObject {
         reloadFolders()
         refreshStatus()
         refreshInboxCount()
+        // Warm up word embeddings off the main thread so the first search feels instant.
+        let warmDB = self.database
+        Task.detached(priority: .utility) {
+            _ = try? await AppleNaturalLanguageEmbeddingProvider().embed(texts: ["warmup"])
+            _ = DatedFactStore(database: warmDB).refresh(limit: 200)
+        }
         // Keep watched folders fresh on launch (skips unchanged & iCloud dataless files).
         let accessibleRoots = bookmarkStore.resolveWatchRoots().filter(\.isAccessible).map(\.root)
         if !accessibleRoots.isEmpty {
