@@ -18,15 +18,30 @@
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>1.0.0</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.dowsemac.mobile.pair</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>dowse</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
-		<key>NSAllowsArbitraryLoads</key>
-		<true/>
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_dowse._tcp</string>
+	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Dowse uses the camera to scan the pairing QR code shown on your Mac.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Dowse connects to your Mac over Wi-Fi or Tailscale to search and preview your files locally.</string>
 	<key>UILaunchScreen</key>

@@ -8,6 +8,7 @@ struct VaultItem: Codable, Identifiable, Equatable {
     let ext: String
     let category: String
     let byteSize: Int64
+    let modifiedAt: Double?
     let pinnedAt: Double
     var localFileName: String
 
@@ -24,8 +25,8 @@ struct VaultItem: Codable, Identifiable, Equatable {
 }
 
 /// Hardware-encrypted offline Essentials Vault on iPhone.
-/// Files are saved under `Documents/DowseVault/` with `FileProtectionType.completeUnlessOpen`
-/// and gated behind Face ID / Touch ID / device passcode via `LocalAuthentication`.
+/// Files are saved under `Documents/DowseVault/` with `FileProtectionType.completeUnlessOpen`,
+/// excluded from device backups, and strictly gated behind Face ID / Touch ID / device passcode.
 @MainActor
 final class EssentialsVault: ObservableObject {
     @Published var items: [VaultItem] = []
@@ -35,12 +36,15 @@ final class EssentialsVault: ObservableObject {
 
     private static let vaultDir: URL = {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let dir = docs.appendingPathComponent("DowseVault", isDirectory: true)
+        var dir = docs.appendingPathComponent("DowseVault", isDirectory: true)
         try? FileManager.default.createDirectory(
             at: dir,
             withIntermediateDirectories: true,
             attributes: [.protectionKey: FileProtectionType.completeUnlessOpen]
         )
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? dir.setResourceValues(values)
         return dir
     }()
 
@@ -54,8 +58,9 @@ final class EssentialsVault: ObservableObject {
         let context = LAContext()
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
-            isUnlocked = true
-            statusText = "\(items.count) offline"
+            // Fail closed when no passcode is configured.
+            isUnlocked = false
+            statusText = "Set a passcode on this iPhone to use the Vault."
             return
         }
         do {
@@ -77,7 +82,8 @@ final class EssentialsVault: ObservableObject {
     }
 
     func localURL(for item: VaultItem) -> URL? {
-        let url = Self.vaultDir.appendingPathComponent(item.localFileName)
+        let safe = Self.sanitizeFileName(item.localFileName)
+        let url = Self.vaultDir.appendingPathComponent(safe)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
@@ -86,27 +92,39 @@ final class EssentialsVault: ObservableObject {
         statusText = "Syncing from Mac…"
         defer { isSyncing = false }
 
-        guard let essentials = try? await client.fetchEssentials() else {
+        let essentials: [EssentialFile]
+        do {
+            essentials = try await client.fetchEssentials()
+        } catch {
             statusText = "Mac unreachable (offline cache ready)"
             return
         }
         var synced = 0
         var skippedICloud = 0
+        var failed = 0
         for entry in essentials {
             if entry.isICloudOffloaded == true {
                 skippedICloud += 1
                 continue
             }
-            if items.contains(where: { $0.fileID == entry.fileID }) {
+            let incomingSize = entry.byteSize ?? 0
+            let incomingMod = entry.modifiedAt ?? 0
+            if let existing = items.first(where: { $0.fileID == entry.fileID }),
+               existing.byteSize == incomingSize,
+               (existing.modifiedAt ?? 0) == incomingMod,
+               localURL(for: existing) != nil {
                 synced += 1
                 continue
             }
+            var tempURL: URL?
             do {
-                let tempURL = try await client.downloadFile(fileID: entry.fileID, fileName: entry.fileName)
-                let safeLocal = "\(entry.fileID)-\(entry.fileName)"
+                let downloaded = try await client.downloadFile(fileID: entry.fileID, fileName: entry.fileName)
+                tempURL = downloaded
+                let safeLocal = Self.sanitizeFileName("\(entry.fileID)-\(entry.fileName)")
                 let dest = Self.vaultDir.appendingPathComponent(safeLocal)
                 try? FileManager.default.removeItem(at: dest)
-                try FileManager.default.moveItem(at: tempURL, to: dest)
+                try FileManager.default.moveItem(at: downloaded, to: dest)
+                tempURL = nil
                 try FileManager.default.setAttributes(
                     [.protectionKey: FileProtectionType.completeUnlessOpen],
                     ofItemAtPath: dest.path
@@ -116,30 +134,52 @@ final class EssentialsVault: ObservableObject {
                     fileName: entry.fileName,
                     ext: entry.ext ?? "",
                     category: entry.category ?? "other",
-                    byteSize: entry.byteSize ?? 0,
+                    byteSize: incomingSize,
+                    modifiedAt: incomingMod > 0 ? incomingMod : nil,
                     pinnedAt: Date().timeIntervalSince1970,
                     localFileName: safeLocal
                 )
+                items.removeAll { $0.fileID == entry.fileID }
                 items.append(item)
                 synced += 1
             } catch {
-                skippedICloud += 1
+                if let tempURL { try? FileManager.default.removeItem(at: tempURL) }
+                failed += 1
             }
         }
         saveManifest()
-        if skippedICloud > 0 {
-            statusText = "\(synced) saved · \(skippedICloud) in iCloud on Mac"
-        } else {
-            statusText = "\(synced) essential files saved offline"
-        }
+        var parts = ["\(synced) saved"]
+        if skippedICloud > 0 { parts.append("\(skippedICloud) in iCloud") }
+        if failed > 0 { parts.append("\(failed) failed") }
+        statusText = parts.joined(separator: " · ")
     }
 
     func remove(item: VaultItem) {
-        let dest = Self.vaultDir.appendingPathComponent(item.localFileName)
+        let dest = Self.vaultDir.appendingPathComponent(Self.sanitizeFileName(item.localFileName))
         try? FileManager.default.removeItem(at: dest)
         items.removeAll { $0.fileID == item.fileID }
         saveManifest()
         statusText = "\(items.count) offline · Encrypted"
+    }
+
+    func removeAll() {
+        for item in items {
+            let dest = Self.vaultDir.appendingPathComponent(Self.sanitizeFileName(item.localFileName))
+            try? FileManager.default.removeItem(at: dest)
+        }
+        items.removeAll()
+        saveManifest()
+        statusText = "0 offline · Encrypted"
+    }
+
+    static func sanitizeFileName(_ name: String) -> String {
+        let last = (name as NSString).lastPathComponent
+        let stripped = last
+            .replacingOccurrences(of: "..", with: "_")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return stripped.isEmpty ? "file" : String(stripped.prefix(120))
     }
 
     private func loadManifest() {

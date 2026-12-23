@@ -1,4 +1,6 @@
 import Foundation
+import CryptoKit
+import UIKit
 
 struct SearchHit: Codable, Identifiable {
     var id: String { chunkID }
@@ -34,14 +36,22 @@ struct SearchHit: Codable, Identifiable {
     }
 }
 
-enum CompanionFileError: LocalizedError {
+enum CompanionClientError: LocalizedError {
+    case unreachable(String)
+    case accessRemoved
     case downloadingFromICloud(String)
-    case unavailable
+    case serverError(Int)
+    case invalidCode(String)
+    case invalidAddress
 
     var errorDescription: String? {
         switch self {
+        case .unreachable(let mac): return "Can't reach \(mac). It may be asleep or on another network."
+        case .accessRemoved: return "Pair with your Mac again."
         case .downloadingFromICloud(let msg): return msg
-        case .unavailable: return "This file is unavailable on your Mac right now."
+        case .serverError(let code): return "Your Mac returned an error (\(code)). Try again."
+        case .invalidCode(let msg): return msg
+        case .invalidAddress: return "Use a valid local Wi-Fi or Tailscale address."
         }
     }
 }
@@ -69,6 +79,7 @@ struct EssentialFile: Codable, Identifiable {
     let path: String?
     let ext: String?
     let byteSize: Int64?
+    let modifiedAt: Double?
     let category: String?
     let printedDate: String?
     let isICloudOffloaded: Bool?
@@ -94,6 +105,7 @@ struct AskSource: Codable, Identifiable {
     let path: String
     let pageNumber: Int?
     let lineStart: Int?
+    let passage: String?
 }
 
 struct AskAPIResponse: Codable {
@@ -109,157 +121,319 @@ struct PairResponse: Codable {
     let deviceName: String
     let expiresAt: Double
     let host: String
+    let serverID: String?
+    let fingerprint: String?
 }
 
-/// Client for Dowse's local companion server (`dowse-server`) over Tailscale or Wi-Fi.
+struct ParsedPairingURL: Identifiable, Equatable {
+    var id: String { serverID + secret }
+    let serverID: String
+    let macName: String
+    let addresses: [String]
+    let secret: String
+    let fingerprint: String
+
+    static func parse(_ url: URL) -> ParsedPairingURL? {
+        guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              comps.scheme?.lowercased() == "dowse",
+              comps.host?.lowercased() == "pair",
+              let items = comps.queryItems else { return nil }
+        func first(_ k: String) -> String? { items.first { $0.name == k }?.value }
+        guard first("v") == "1",
+              let serverID = first("id"), !serverID.isEmpty,
+              let macName = first("name"), !macName.isEmpty,
+              let secret = first("s"), !secret.isEmpty,
+              let fp = first("fp"), !fp.isEmpty else { return nil }
+        let addrs = items.filter { $0.name == "u" }.compactMap(\.value).filter { isAllowedAddress($0) }
+        guard !addrs.isEmpty else { return nil }
+        return ParsedPairingURL(serverID: serverID, macName: macName, addresses: addrs, secret: secret, fingerprint: fp.lowercased())
+    }
+
+    static func isAllowedAddress(_ urlString: String) -> Bool {
+        guard let host = URL(string: urlString)?.host?.lowercased() else { return false }
+        let octets = host.split(separator: ".").compactMap { Int($0) }
+        guard octets.count == 4 else { return host.hasPrefix("fd7a:") }
+        if octets[0] == 10 { return true }
+        if octets[0] == 172 && (16...31).contains(octets[1]) { return true }
+        if octets[0] == 192 && octets[1] == 168 { return true }
+        if octets[0] == 100 && (64...127).contains(octets[1]) { return true }
+        return false
+    }
+}
+
+/// Validates TLS server certificates strictly against the pinned SHA-256 fingerprint from pairing.
+final class PinnedTLSDelegate: NSObject, URLSessionDelegate {
+    private let expectedFingerprint: String?
+
+    init(expectedFingerprint: String?) {
+        self.expectedFingerprint = expectedFingerprint?.lowercased()
+    }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let trust = challenge.protectionSpace.serverTrust,
+              let expected = expectedFingerprint, !expected.isEmpty,
+              let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+              let leaf = chain.first else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        let der = SecCertificateCopyData(leaf) as Data
+        let actual = SHA256.hash(data: der).map { String(format: "%02x", $0) }.joined()
+        if actual == expected {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+        } else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        }
+    }
+}
+
+/// Client for Dowse's local companion server (`dowse-server`) over pinned HTTPS.
 @MainActor
 final class DowseCompanionClient: ObservableObject {
     @Published var serverURL: String {
         didSet { UserDefaults.standard.set(serverURL, forKey: "dowse.serverURL") }
     }
-    @Published var token: String? {
-        didSet { UserDefaults.standard.set(token, forKey: "dowse.token") }
+    @Published var savedAddresses: [String] {
+        didSet { UserDefaults.standard.set(savedAddresses, forKey: "dowse.savedAddresses") }
     }
     @Published var macHostName: String {
         didSet { UserDefaults.standard.set(macHostName, forKey: "dowse.macHost") }
     }
+    @Published var token: String?
+    @Published var pinnedFingerprint: String?
     @Published var isConnected = false
+    @Published var isShowingCached = false
     @Published var lastLatencyMs: Double?
 
     var isPaired: Bool { !(token ?? "").isEmpty }
 
+    private var activeSearchTask: URLSessionDataTask?
+
     init() {
-        self.serverURL = UserDefaults.standard.string(forKey: "dowse.serverURL") ?? "http://192.168.1.4:7842"
-        self.token = UserDefaults.standard.string(forKey: "dowse.token")
+        // Migrate away from old UserDefaults token storage immediately.
+        UserDefaults.standard.removeObject(forKey: "dowse.token")
+        self.serverURL = UserDefaults.standard.string(forKey: "dowse.serverURL") ?? ""
+        self.savedAddresses = UserDefaults.standard.stringArray(forKey: "dowse.savedAddresses") ?? []
         self.macHostName = UserDefaults.standard.string(forKey: "dowse.macHost") ?? "Mac"
+        self.token = KeychainStore.load(for: "bearer_token")
+        self.pinnedFingerprint = KeychainStore.load(for: "tls_fingerprint")
     }
 
-    private func normalizedBaseURL() -> String {
-        serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func makeSession(fingerprint: String? = nil) -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 12
+        let delegate = PinnedTLSDelegate(expectedFingerprint: fingerprint ?? pinnedFingerprint)
+        return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    }
+
+    private func normalized(_ url: String) -> String {
+        url.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
 
+    private func candidateBases() -> [String] {
+        var list: [String] = []
+        let primary = normalized(serverURL)
+        if !primary.isEmpty { list.append(primary) }
+        for addr in savedAddresses {
+            let n = normalized(addr)
+            if !n.isEmpty && !list.contains(n) { list.append(n) }
+        }
+        return list
+    }
+
+    func pair(using qr: ParsedPairingURL) async throws {
+        var lastError: Error = CompanionClientError.unreachable(qr.macName)
+        for addr in qr.addresses {
+            let base = normalized(addr)
+            guard let url = URL(string: "\(base)/api/pair") else { continue }
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: [
+                "secret": qr.secret,
+                "deviceName": UIDevice.current.model,
+                "deviceType": "ios"
+            ])
+            do {
+                let (data, response) = try await makeSession(fingerprint: qr.fingerprint).data(for: req)
+                try checkPairStatus(data: data, response: response)
+                let paired = try JSONDecoder().decode(PairResponse.self, from: data)
+                savePairing(token: paired.token, fingerprint: paired.fingerprint ?? qr.fingerprint, host: paired.host, activeURL: base, allAddresses: qr.addresses)
+                return
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError
+    }
+
     func pair(code: String) async throws {
-        guard let url = URL(string: "\(normalizedBaseURL())/api/pair") else {
-            throw URLError(.badURL)
+        let base = normalized(serverURL)
+        guard !base.isEmpty, ParsedPairingURL.isAllowedAddress(base), let url = URL(string: "\(base)/api/pair") else {
+            throw CompanionClientError.invalidAddress
         }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "code": code.trimmingCharacters(in: .whitespaces),
-            "deviceName": "Dowse iOS"
+            "code": code.filter(\.isNumber),
+            "deviceName": UIDevice.current.model,
+            "deviceType": "ios"
         ])
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            throw URLError(.userAuthenticationRequired)
-        }
+        let (data, response) = try await makeSession().data(for: request)
+        try checkPairStatus(data: data, response: response)
         let paired = try JSONDecoder().decode(PairResponse.self, from: data)
-        self.token = paired.token
-        self.macHostName = paired.host
+        savePairing(token: paired.token, fingerprint: paired.fingerprint ?? pinnedFingerprint ?? "", host: paired.host, activeURL: base, allAddresses: [base])
+    }
+
+    private func checkPairStatus(data: Data, response: URLResponse) throws {
+        guard let http = response as? HTTPURLResponse else { throw CompanionClientError.unreachable(macHostName) }
+        if http.statusCode == 200 { return }
+        let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let message = (obj?["message"] as? String) ?? "Pairing failed."
+        throw CompanionClientError.invalidCode(message)
+    }
+
+    private func savePairing(token: String, fingerprint: String, host: String, activeURL: String, allAddresses: [String]) {
+        self.token = token
+        self.pinnedFingerprint = fingerprint
+        self.macHostName = host
+        self.serverURL = activeURL
+        self.savedAddresses = allAddresses
         self.isConnected = true
+        self.isShowingCached = false
+        KeychainStore.save(token, for: "bearer_token")
+        if !fingerprint.isEmpty {
+            KeychainStore.save(fingerprint, for: "tls_fingerprint")
+        }
     }
 
     func disconnect() {
         self.token = nil
+        self.pinnedFingerprint = nil
         self.isConnected = false
+        KeychainStore.delete(for: "bearer_token")
+        KeychainStore.delete(for: "tls_fingerprint")
+    }
+
+    private func performAuthed(path: String, queryItems: [URLQueryItem] = [], method: String = "GET", body: Data? = nil) async throws -> Data {
+        guard let token, !token.isEmpty else { throw CompanionClientError.accessRemoved }
+        let bases = candidateBases()
+        guard !bases.isEmpty else { throw CompanionClientError.unreachable(macHostName) }
+        var lastError: Error = CompanionClientError.unreachable(macHostName)
+        for base in bases {
+            guard var comps = URLComponents(string: "\(base)\(path)") else { continue }
+            if !queryItems.isEmpty { comps.queryItems = queryItems }
+            guard let url = comps.url else { continue }
+            var req = URLRequest(url: url)
+            req.httpMethod = method
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            if let body {
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.httpBody = body
+            }
+            do {
+                let (data, response) = try await makeSession().data(for: req)
+                guard let http = response as? HTTPURLResponse else { continue }
+                if http.statusCode == 401 {
+                    self.isConnected = false
+                    throw CompanionClientError.accessRemoved
+                }
+                if http.statusCode >= 500 {
+                    throw CompanionClientError.serverError(http.statusCode)
+                }
+                if base != normalized(serverURL) {
+                    serverURL = base
+                }
+                isConnected = true
+                isShowingCached = false
+                return data
+            } catch let err as CompanionClientError {
+                throw err
+            } catch {
+                lastError = error
+            }
+        }
+        isConnected = false
+        isShowingCached = true
+        throw lastError
     }
 
     func search(query: String, kind: String = "all") async throws -> SearchResponse {
-        var comps = URLComponents(string: "\(normalizedBaseURL())/api/search")!
-        comps.queryItems = [
+        let data = try await performAuthed(path: "/api/search", queryItems: [
             URLQueryItem(name: "q", value: query),
             URLQueryItem(name: "kind", value: kind),
             URLQueryItem(name: "limit", value: "30")
-        ]
-        var request = URLRequest(url: comps.url!)
-        request.setValue("Bearer \(token ?? "")", forHTTPHeaderField: "Authorization")
-        let (data, _) = try await URLSession.shared.data(for: request)
+        ])
         let decoded = try JSONDecoder().decode(SearchResponse.self, from: data)
         self.lastLatencyMs = decoded.latencyMs
-        self.isConnected = true
         return decoded
     }
 
     func fetchEssentials() async throws -> [EssentialFile] {
-        guard let url = URL(string: "\(normalizedBaseURL())/api/essentials") else {
-            throw URLError(.badURL)
-        }
-        var request = URLRequest(url: url)
-        request.setValue("Bearer \(token ?? "")", forHTTPHeaderField: "Authorization")
-        let (data, _) = try await URLSession.shared.data(for: request)
-        let decoded = try JSONDecoder().decode(EssentialsResponse.self, from: data)
-        self.isConnected = true
-        return decoded.files
+        let data = try await performAuthed(path: "/api/essentials")
+        return try JSONDecoder().decode(EssentialsResponse.self, from: data).files
     }
 
     func recent(kind: String = "all") async throws -> [RecentFile] {
-        var comps = URLComponents(string: "\(normalizedBaseURL())/api/recent")!
-        comps.queryItems = [URLQueryItem(name: "kind", value: kind), URLQueryItem(name: "limit", value: "30")]
-        var request = URLRequest(url: comps.url!)
-        request.setValue("Bearer \(token ?? "")", forHTTPHeaderField: "Authorization")
-        let (data, _) = try await URLSession.shared.data(for: request)
-        let decoded = try JSONDecoder().decode(RecentResponse.self, from: data)
-        self.isConnected = true
-        return decoded.files
+        let data = try await performAuthed(path: "/api/recent", queryItems: [
+            URLQueryItem(name: "kind", value: kind),
+            URLQueryItem(name: "limit", value: "30")
+        ])
+        return try JSONDecoder().decode(RecentResponse.self, from: data).files
     }
 
     func ask(question: String) async throws -> AskAPIResponse {
-        guard let url = URL(string: "\(normalizedBaseURL())/api/ask") else { throw URLError(.badURL) }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(token ?? "")", forHTTPHeaderField: "Authorization")
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["question": question])
-        let (data, _) = try await URLSession.shared.data(for: request)
+        let body = try JSONSerialization.data(withJSONObject: ["question": question])
+        let data = try await performAuthed(path: "/api/ask", method: "POST", body: body)
         let decoded = try JSONDecoder().decode(AskAPIResponse.self, from: data)
         self.lastLatencyMs = decoded.latencyMs
-        self.isConnected = true
         return decoded
     }
 
-    func fileDownloadURL(fileID: String, query: String? = nil) -> URL? {
-        var comps = URLComponents(string: "\(normalizedBaseURL())/api/file")
-        var items = [
-            URLQueryItem(name: "id", value: fileID),
-            URLQueryItem(name: "token", value: token ?? "")
-        ]
-        if let query, !query.isEmpty {
-            items.append(URLQueryItem(name: "q", value: query))
-        }
-        comps?.queryItems = items
-        return comps?.url
-    }
-
     func recordEvent(query: String, fileID: String, action: String = "open") {
-        guard let url = URL(string: "\(normalizedBaseURL())/api/event") else { return }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(token ?? "")", forHTTPHeaderField: "Authorization")
-        request.httpBody = try? JSONSerialization.data(withJSONObject: [
-            "query": query,
-            "fileID": fileID,
-            "action": action
-        ])
-        Task.detached { _ = try? await URLSession.shared.data(for: request) }
+        guard let body = try? JSONSerialization.data(withJSONObject: [
+            "query": query, "fileID": fileID, "action": action
+        ]) else { return }
+        Task.detached { [weak self] in
+            _ = try? await self?.performAuthed(path: "/api/event", method: "POST", body: body)
+        }
     }
 
     func downloadFile(fileID: String, fileName: String, query: String? = nil) async throws -> URL {
-        guard let url = fileDownloadURL(fileID: fileID, query: query) else { throw URLError(.badURL) }
-        let (tempURL, response) = try await URLSession.shared.download(from: url)
+        guard let token, !token.isEmpty else { throw CompanionClientError.accessRemoved }
+        var items = [URLQueryItem(name: "id", value: fileID)]
+        if let query, !query.isEmpty { items.append(URLQueryItem(name: "q", value: query)) }
+        guard var comps = URLComponents(string: "\(normalized(serverURL))/api/file") else {
+            throw CompanionClientError.invalidAddress
+        }
+        comps.queryItems = items
+        guard let url = comps.url else { throw CompanionClientError.invalidAddress }
+
+        var req = URLRequest(url: url)
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let (tempURL, response) = try await makeSession().download(for: req)
         if let http = response as? HTTPURLResponse {
+            if http.statusCode == 401 {
+                try? FileManager.default.removeItem(at: tempURL)
+                throw CompanionClientError.accessRemoved
+            }
             if http.statusCode == 202 {
                 let data = try? Data(contentsOf: tempURL)
+                try? FileManager.default.removeItem(at: tempURL)
                 let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-                let msg = (obj?["message"] as? String) ?? "Downloading from iCloud Drive on your Mac — try again in a few seconds."
-                throw CompanionFileError.downloadingFromICloud(msg)
+                let msg = (obj?["message"] as? String) ?? "This file is still downloading from iCloud Drive on your Mac."
+                throw CompanionClientError.downloadingFromICloud(msg)
             }
             if http.statusCode >= 400 {
-                throw CompanionFileError.unavailable
+                try? FileManager.default.removeItem(at: tempURL)
+                throw CompanionClientError.serverError(http.statusCode)
             }
         }
-        let target = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
+        let safeName = EssentialsVault.sanitizeFileName(fileName)
+        let target = FileManager.default.temporaryDirectory.appendingPathComponent(safeName)
         try? FileManager.default.removeItem(at: target)
         try FileManager.default.moveItem(at: tempURL, to: target)
         return target

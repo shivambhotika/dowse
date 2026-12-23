@@ -21,9 +21,15 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+        NSCameraUsageDescription: "Dowse uses the camera to scan the pairing QR code shown on your Mac."
         NSLocalNetworkUsageDescription: "Dowse connects to your Mac over Wi-Fi or Tailscale to search and preview your files locally."
+        NSBonjourServices:
+          - "_dowse._tcp"
+        CFBundleURLTypes:
+          - CFBundleURLName: com.dowsemac.mobile.pair
+            CFBundleURLSchemes:
+              - dowse
         NSAppTransportSecurity:
-          NSAllowsArbitraryLoads: true
           NSAllowsLocalNetworking: true
     settings:
       base:

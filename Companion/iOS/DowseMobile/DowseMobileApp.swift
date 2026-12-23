@@ -6,15 +6,61 @@ private let oreGold = Color(red: 0xF5 / 255.0, green: 0xB8 / 255.0, blue: 0x4A /
 @main
 struct DowseMobileApp: App {
     @StateObject private var client = DowseCompanionClient()
+    @StateObject private var vault = EssentialsVault()
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var pendingQR: ParsedPairingURL?
+    @State private var pairError: String?
 
     var body: some Scene {
         WindowGroup {
-            if client.isPaired {
-                MainTabView(client: client)
-                    .tint(oreGold)
-            } else {
-                PairingView(client: client)
-                    .tint(oreGold)
+            Group {
+                if client.isPaired {
+                    MainTabView(client: client, vault: vault)
+                        .tint(oreGold)
+                } else {
+                    PairingView(client: client)
+                        .tint(oreGold)
+                }
+            }
+            .onOpenURL { url in
+                if let parsed = ParsedPairingURL.parse(url) {
+                    pendingQR = parsed
+                }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active {
+                    vault.lock()
+                }
+            }
+            .confirmationDialog(
+                client.isPaired
+                    ? "Replace \(client.macHostName) with \(pendingQR?.macName ?? "new Mac")?"
+                    : "Connect to \(pendingQR?.macName ?? "Mac")?",
+                isPresented: Binding(get: { pendingQR != nil }, set: { if !$0 { pendingQR = nil } }),
+                titleVisibility: .visible
+            ) {
+                Button("Connect") {
+                    guard let qr = pendingQR else { return }
+                    pendingQR = nil
+                    Task {
+                        do {
+                            try await client.pair(using: qr)
+                        } catch {
+                            pairError = error.localizedDescription
+                        }
+                    }
+                }
+                Button("Cancel", role: .cancel) { pendingQR = nil }
+            } message: {
+                if let qr = pendingQR {
+                    let shortFP = String(qr.fingerprint.prefix(16))
+                    Text("Fingerprint: \(shortFP)")
+                }
+            }
+            .alert("Couldn't connect", isPresented: Binding(get: { pairError != nil }, set: { if !$0 { pairError = nil } })) {
+                Button("OK", role: .cancel) { pairError = nil }
+            } message: {
+                Text(pairError ?? "")
             }
         }
     }
@@ -23,72 +69,99 @@ struct DowseMobileApp: App {
 struct PairingView: View {
     @ObservedObject var client: DowseCompanionClient
     @State private var code = ""
+    @State private var showManualEntry = false
     @State private var errorText: String?
     @State private var isPairing = false
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 20) {
+            VStack(spacing: 18) {
                 Spacer()
-                Image(systemName: "sparkle.magnifyingglass")
-                    .font(.system(size: 48))
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 44, weight: .light))
                     .foregroundStyle(oreGold)
-                Text("Connect to your Mac")
-                    .font(.title.bold())
-                Text("Enter your Mac's Tailscale IP or Wi-Fi URL and the 6-digit pairing code shown in Dowse → Settings → Phone.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                Text("Find anything on your Mac, from your phone.")
+                    .font(.title2.bold())
                     .multilineTextAlignment(.center)
                     .padding(.horizontal)
+                Text("Dowse on your Mac > Settings > Phone")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
 
-                VStack(spacing: 12) {
-                    TextField("http://100.x.y.z:7842", text: $client.serverURL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .padding()
-                        .background(Color(.secondarySystemBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                if showManualEntry {
+                    VStack(spacing: 12) {
+                        TextField("https://192.168.1.10:7842", text: $client.serverURL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                            .padding()
+                            .background(Color(.secondarySystemBackground))
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
 
-                    TextField("6-digit pairing code", text: $code)
-                        .keyboardType(.numberPad)
-                        .font(.system(.title3, design: .monospaced))
-                        .padding()
-                        .background(Color(.secondarySystemBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                }
-                .padding(.horizontal)
-
-                if let errorText {
-                    Text(errorText)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                }
-
-                Button {
-                    Task {
-                        isPairing = true
-                        errorText = nil
-                        do {
-                            try await client.pair(code: code)
-                        } catch {
-                            errorText = "Couldn't pair. Check Tailscale/Wi-Fi, URL, and 6-digit code."
-                        }
-                        isPairing = false
+                        TextField("6-digit pairing code", text: $code)
+                            .keyboardType(.numberPad)
+                            .font(.system(.title3, design: .monospaced))
+                            .padding()
+                            .background(Color(.secondarySystemBackground))
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
-                } label: {
-                    Text(isPairing ? "Connecting…" : "Pair Mac")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding()
-                        .background(oreGold)
-                        .foregroundStyle(Color(red: 0x1A/255, green: 0x14/255, blue: 0x08/255))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .padding(.horizontal)
+
+                    if let errorText {
+                        Text(errorText)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal)
+                    }
+
+                    Button {
+                        Task {
+                            isPairing = true
+                            errorText = nil
+                            do {
+                                try await client.pair(code: code)
+                            } catch {
+                                errorText = error.localizedDescription
+                            }
+                            isPairing = false
+                        }
+                    } label: {
+                        Text(isPairing ? "Connecting…" : "Connect")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding()
+                            .background(oreGold)
+                            .foregroundStyle(Color(red: 0x1A/255, green: 0x14/255, blue: 0x08/255))
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                    .padding(.horizontal)
+                    .disabled(isPairing || code.filter(\.isNumber).count < 6)
+                } else {
+                    VStack(spacing: 10) {
+                        Text("Point your iPhone Camera at the QR code on your Mac to open Dowse and connect.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal)
+
+                        Button {
+                            showManualEntry = true
+                        } label: {
+                            Text("Enter Code Instead")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                                .padding()
+                                .background(oreGold)
+                                .foregroundStyle(Color(red: 0x1A/255, green: 0x14/255, blue: 0x08/255))
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                        }
+                        .padding(.horizontal)
+                    }
                 }
-                .padding(.horizontal)
-                .disabled(isPairing || code.count < 6)
 
                 Spacer()
-                Text("End-to-end local network · Zero cloud · 30-day revocable token")
+                Text("Pinned local HTTPS · Zero cloud · 30-day revocable token")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                     .padding(.bottom, 16)
@@ -100,7 +173,7 @@ struct PairingView: View {
 
 struct MainTabView: View {
     @ObservedObject var client: DowseCompanionClient
-    @StateObject private var vault = EssentialsVault()
+    @ObservedObject var vault: EssentialsVault
 
     var body: some View {
         TabView {
@@ -109,7 +182,7 @@ struct MainTabView: View {
             VaultTabView(client: client, vault: vault)
                 .tabItem { Label("Vault", systemImage: "lock.shield") }
             AskTabView(client: client)
-                .tabItem { Label("Ask", systemImage: "sparkles") }
+                .tabItem { Label("Ask", systemImage: "text.bubble") }
             SettingsTabView(client: client)
                 .tabItem { Label("Connection", systemImage: "network") }
         }
