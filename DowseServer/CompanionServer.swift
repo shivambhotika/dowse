@@ -586,6 +586,12 @@ final class CompanionServer: @unchecked Sendable {
                 sendJSON(connection, object: ["outcome": "unanswerable", "latencyMs": (latencyMs * 10).rounded() / 10])
             }
 
+        case ("GET", "/api/collections"):
+            let cols = CollectionStore(database: database).list().map { c -> [String: Any] in
+                ["id": c.id, "name": c.name, "fileCount": c.fileCount]
+            }
+            sendJSON(connection, object: ["collections": cols])
+
         case ("GET", "/api/essentials"):
             let proactive = ProactiveEngine(database: database)
             let items = proactive.documentRadar(limit: 40)

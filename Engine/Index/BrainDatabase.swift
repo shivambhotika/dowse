@@ -175,6 +175,31 @@ public final class BrainDatabase: @unchecked Sendable {
                 );
                 """)
         }
+        migrator.registerMigration("schema-v9-collections-shelf") { db in
+            try db.execute(sql: """
+                CREATE TABLE IF NOT EXISTS collections (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS collection_items (
+                    collection_id TEXT NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+                    file_id TEXT NOT NULL,
+                    added_at REAL NOT NULL,
+                    PRIMARY KEY (collection_id, file_id)
+                );
+                CREATE TABLE IF NOT EXISTS shelf_items (
+                    file_id TEXT PRIMARY KEY,
+                    added_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS suggested_rule_dismissals (
+                    signature TEXT PRIMARY KEY,
+                    reason TEXT NOT NULL,
+                    dismissed_at REAL NOT NULL
+                );
+                """)
+        }
         try migrator.migrate(queue)
     }
 
