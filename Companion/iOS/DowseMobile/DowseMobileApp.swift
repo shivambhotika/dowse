@@ -89,7 +89,7 @@ struct MainTabView: View {
         TabView {
             SearchTabView(client: client, vault: vault)
                 .tabItem { Label("Search", systemImage: "magnifyingglass") }
-            AskTabView(client: client)
+            AskTabView(client: client, vault: vault)
                 .tabItem { Label("Ask", systemImage: "text.bubble") }
             VaultTabView(client: client, vault: vault)
                 .tabItem { Label("Vault", systemImage: "lock.shield") }

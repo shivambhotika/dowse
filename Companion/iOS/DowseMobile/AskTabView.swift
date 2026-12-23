@@ -2,12 +2,13 @@ import SwiftUI
 
 struct AskTabView: View {
     @ObservedObject var client: DowseCompanionClient
+    @ObservedObject var vault: EssentialsVault
     @State private var question = ""
     @State private var isAsking = false
     @State private var errorText: String?
     @State private var history: [SessionTurn] = []
-    @State private var openingSource: AskSource?
-    @State private var previewURL: URL?
+    @State private var previewState: SearchTabView.OpeningFileState?
+    @State private var downloadTask: Task<Void, Never>?
 
     struct SessionTurn: Identifiable {
         let id = UUID()
@@ -110,21 +111,19 @@ struct AskTabView: View {
                     }
                 }
             }
-            .sheet(item: $openingSource) { src in
+            .sheet(item: $previewState, onDismiss: { downloadTask?.cancel() }) { state in
                 FilePreviewSheet(
-                    state: SearchTabView.OpeningFileState(
-                        fileID: src.path,
-                        fileName: src.fileName,
-                        pageNumber: src.pageNumber,
-                        localURL: previewURL,
-                        error: nil,
-                        isLoading: previewURL == nil
-                    ),
+                    state: state,
                     onCancel: {
-                        openingSource = nil
-                        previewURL = nil
+                        downloadTask?.cancel()
+                        previewState = nil
                     },
-                    onSaveToVault: { _ in }
+                    onRetry: {
+                        openItem(fileID: state.fileID, fileName: state.fileName, pageNumber: state.pageNumber)
+                    },
+                    onSaveToVault: { url in
+                        try? vault.saveLocalFile(url, fileID: state.fileID, fileName: state.fileName)
+                    }
                 )
             }
         }
@@ -148,7 +147,24 @@ struct AskTabView: View {
                 Text("I couldn't find an answer in your indexed files.")
                     .font(.body)
                     .foregroundStyle(.primary)
-                if let closest = turn.response.closestFiles, !closest.isEmpty {
+                if let closestItems = turn.response.closestFileItems, !closestItems.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Closest files")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        ForEach(closestItems) { item in
+                            Button {
+                                guard !item.fileID.isEmpty else { return }
+                                openItem(fileID: item.fileID, fileName: item.fileName, pageNumber: nil)
+                            } label: {
+                                Label(item.fileName, systemImage: "doc")
+                                    .font(.footnote)
+                                    .foregroundStyle(item.fileID.isEmpty ? Color.secondary : MobileTheme.oreText)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                } else if let closest = turn.response.closestFiles, !closest.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Closest files")
                             .font(.caption.weight(.semibold))
@@ -194,11 +210,15 @@ struct AskTabView: View {
                         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            openingSource = src
-                            previewURL = nil
-                            Task {
-                                previewURL = try? await client.downloadFile(fileID: src.path, fileName: src.fileName)
+                            let targetID = (src.fileID?.isEmpty == false) ? src.fileID! : ""
+                            guard !targetID.isEmpty else {
+                                previewState = SearchTabView.OpeningFileState(
+                                    fileID: src.path, fileName: src.fileName, pageNumber: src.pageNumber,
+                                    localURL: nil, error: "This source is missing a file ID. Please update Dowse on your Mac.", isLoading: false
+                                )
+                                return
                             }
+                            openItem(fileID: targetID, fileName: src.fileName, pageNumber: src.pageNumber)
                         }
                     }
                 }
@@ -217,6 +237,25 @@ struct AskTabView: View {
             attr.append(badge)
         }
         return attr
+    }
+
+    private func openItem(fileID: String, fileName: String, pageNumber: Int?) {
+        downloadTask?.cancel()
+        previewState = SearchTabView.OpeningFileState(
+            fileID: fileID, fileName: fileName, pageNumber: pageNumber, localURL: nil, error: nil, isLoading: true
+        )
+        downloadTask = Task {
+            do {
+                let url = try await client.downloadFile(fileID: fileID, fileName: fileName)
+                guard !Task.isCancelled else { return }
+                previewState?.localURL = url
+                previewState?.isLoading = false
+            } catch {
+                guard !Task.isCancelled else { return }
+                previewState?.error = error.localizedDescription
+                previewState?.isLoading = false
+            }
+        }
     }
 
     private func submit() {

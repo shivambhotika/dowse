@@ -101,11 +101,18 @@ struct AskSentence: Codable {
 struct AskSource: Codable, Identifiable {
     var id: Int { index }
     let index: Int
+    let fileID: String?
     let fileName: String
     let path: String
     let pageNumber: Int?
     let lineStart: Int?
     let passage: String?
+}
+
+struct ClosestFileItem: Codable, Identifiable {
+    var id: String { fileID.isEmpty ? fileName : fileID }
+    let fileID: String
+    let fileName: String
 }
 
 struct AskAPIResponse: Codable {
@@ -114,6 +121,7 @@ struct AskAPIResponse: Codable {
     let sentences: [AskSentence]?
     let sources: [AskSource]?
     let closestFiles: [String]?
+    let closestFileItems: [ClosestFileItem]?
 }
 
 struct PairResponse: Codable {
@@ -465,7 +473,9 @@ final class DowseCompanionClient: ObservableObject {
         let fileID: String
         let fileName: String
         let kind: String
+        let kindLabel: String
         let isoDate: String
+        let displayDate: String
         let pageNumber: Int?
     }
 
@@ -484,13 +494,17 @@ final class DowseCompanionClient: ObservableObject {
     func fetchComingUp() async throws -> [RemoteComingUpItem] {
         let data = try await performAuthed(path: "/api/proactive")
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let groups = obj["radar"] as? [[String: Any]] else { return [] }
-        return groups.prefix(3).compactMap { row in
-            guard let fid = row["fileID"] as? String,
+              let list = obj["comingUp"] as? [[String: Any]] else { return [] }
+        return list.prefix(3).compactMap { row in
+            guard let id = row["id"] as? String,
+                  let fid = row["fileID"] as? String,
                   let name = row["fileName"] as? String else { return nil }
-            let kind = (row["category"] as? String) ?? "Date"
-            let date = (row["printedDate"] as? String) ?? ""
-            return RemoteComingUpItem(id: fid, fileID: fid, fileName: name, kind: kind, isoDate: date, pageNumber: nil)
+            let kind = (row["kind"] as? String) ?? "date"
+            let kindLabel = (row["kindLabel"] as? String) ?? kind.capitalized
+            let date = (row["date"] as? String) ?? ""
+            let displayDate = (row["displayDate"] as? String) ?? date
+            let page = row["pageNumber"] as? Int
+            return RemoteComingUpItem(id: id, fileID: fid, fileName: name, kind: kind, kindLabel: kindLabel, isoDate: date, displayDate: displayDate, pageNumber: page)
         }
     }
 
@@ -523,36 +537,49 @@ final class DowseCompanionClient: ObservableObject {
         guard let token, !token.isEmpty else { throw CompanionClientError.accessRemoved }
         var items = [URLQueryItem(name: "id", value: fileID)]
         if let query, !query.isEmpty { items.append(URLQueryItem(name: "q", value: query)) }
-        guard var comps = URLComponents(string: "\(normalized(serverURL))/api/file") else {
-            throw CompanionClientError.invalidAddress
-        }
-        comps.queryItems = items
-        guard let url = comps.url else { throw CompanionClientError.invalidAddress }
+        let bases = candidateBases()
+        guard !bases.isEmpty else { throw CompanionClientError.invalidAddress }
 
-        var req = URLRequest(url: url)
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let (tempURL, response) = try await makeSession().download(for: req)
-        if let http = response as? HTTPURLResponse {
-            if http.statusCode == 401 {
-                try? FileManager.default.removeItem(at: tempURL)
-                throw CompanionClientError.accessRemoved
-            }
-            if http.statusCode == 202 {
-                let data = try? Data(contentsOf: tempURL)
-                try? FileManager.default.removeItem(at: tempURL)
-                let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-                let msg = (obj?["message"] as? String) ?? "This file is still downloading from iCloud Drive on your Mac."
-                throw CompanionClientError.downloadingFromICloud(msg)
-            }
-            if http.statusCode >= 400 {
-                try? FileManager.default.removeItem(at: tempURL)
-                throw CompanionClientError.serverError(http.statusCode)
+        var lastError: Error = CompanionClientError.unreachable(macHostName)
+        for base in bases {
+            guard var comps = URLComponents(string: "\(base)/api/file") else { continue }
+            comps.queryItems = items
+            guard let url = comps.url else { continue }
+
+            var req = URLRequest(url: url)
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            do {
+                let (tempURL, response) = try await makeSession().download(for: req)
+                if let http = response as? HTTPURLResponse {
+                    if http.statusCode == 401 {
+                        try? FileManager.default.removeItem(at: tempURL)
+                        throw CompanionClientError.accessRemoved
+                    }
+                    if http.statusCode == 202 {
+                        let data = try? Data(contentsOf: tempURL)
+                        try? FileManager.default.removeItem(at: tempURL)
+                        let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                        let msg = (obj?["message"] as? String) ?? "This file is still downloading from iCloud Drive on your Mac."
+                        throw CompanionClientError.downloadingFromICloud(msg)
+                    }
+                    if http.statusCode >= 400 {
+                        try? FileManager.default.removeItem(at: tempURL)
+                        throw CompanionClientError.serverError(http.statusCode)
+                    }
+                }
+                let safeName = EssentialsVault.sanitizeFileName(fileName)
+                let target = FileManager.default.temporaryDirectory.appendingPathComponent(safeName)
+                try? FileManager.default.removeItem(at: target)
+                try FileManager.default.moveItem(at: tempURL, to: target)
+                serverURL = base
+                return target
+            } catch let err as CompanionClientError {
+                // Stop retrying other addresses on authoritative server errors.
+                throw err
+            } catch {
+                lastError = error
             }
         }
-        let safeName = EssentialsVault.sanitizeFileName(fileName)
-        let target = FileManager.default.temporaryDirectory.appendingPathComponent(safeName)
-        try? FileManager.default.removeItem(at: target)
-        try FileManager.default.moveItem(at: tempURL, to: target)
-        return target
+        throw lastError
     }
 }

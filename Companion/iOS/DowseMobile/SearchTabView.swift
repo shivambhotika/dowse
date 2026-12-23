@@ -153,9 +153,11 @@ struct SearchTabView: View {
                         downloadTask?.cancel()
                         openingFile = nil
                     },
+                    onRetry: {
+                        openFile(fileID: state.fileID, fileName: state.fileName, pageNumber: state.pageNumber)
+                    },
                     onSaveToVault: { url in
-                        // Triggers manual vault copy reminder without auto-syncing all sensitive docs.
-                        _ = url
+                        try? vault.saveLocalFile(url, fileID: state.fileID, fileName: state.fileName)
                     }
                 )
             }
@@ -222,7 +224,7 @@ struct SearchTabView: View {
                                             .font(.body)
                                             .foregroundStyle(.primary)
                                             .lineLimit(2)
-                                        Text("\(item.kind) · \(item.isoDate)")
+                                        Text("\(item.kindLabel) · \(item.displayDate)")
                                             .font(.footnote)
                                             .foregroundStyle(.secondary)
                                     }
@@ -393,16 +395,19 @@ struct SearchTabView: View {
     }
 
     private func runSearch() {
+        searchTask?.cancel()
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         isLoading = true
         errorMessage = nil
-        Task {
+        searchTask = Task {
             do {
                 let resp = try await client.search(query: trimmed, kind: selectedKind)
+                guard !Task.isCancelled else { return }
                 results = resp.results
                 isLoading = false
             } catch {
+                guard !Task.isCancelled else { return }
                 errorMessage = error.localizedDescription
                 isLoading = false
             }
@@ -438,9 +443,11 @@ struct SearchTabView: View {
 struct FilePreviewSheet: View {
     let state: SearchTabView.OpeningFileState
     let onCancel: () -> Void
+    var onRetry: (() -> Void)? = nil
     let onSaveToVault: (URL) -> Void
 
     @State private var showExporter = false
+    @State private var vaultSavedToast = false
 
     var body: some View {
         NavigationStack {
@@ -455,12 +462,31 @@ struct FilePreviewSheet: View {
                             .frame(minHeight: 44)
                     }
                 } else if let error = state.error {
-                    ContentUnavailableView("Couldn't open file", systemImage: "exclamationmark.triangle", description: Text(error))
+                    ContentUnavailableView {
+                        Label("Couldn't open file", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(error)
+                    } actions: {
+                        if let onRetry {
+                            Button("Try Again", action: onRetry)
+                                .buttonStyle(.borderedProminent)
+                                .tint(MobileTheme.oreFill)
+                                .foregroundStyle(MobileTheme.onGold)
+                        }
+                    }
                 } else if let url = state.localURL {
-                    if url.pathExtension.lowercased() == "pdf" {
-                        MobilePDFPreview(url: url, pageNumber: state.pageNumber)
-                    } else {
-                        QuickLookSheetWrapper(url: url)
+                    VStack(spacing: 0) {
+                        if vaultSavedToast {
+                            Label("Saved to Vault", systemImage: "checkmark.circle.fill")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(.green)
+                                .padding(.vertical, 8)
+                        }
+                        if url.pathExtension.lowercased() == "pdf" {
+                            MobilePDFPreview(url: url, pageNumber: state.pageNumber)
+                        } else {
+                            QuickLookSheetWrapper(url: url)
+                        }
                     }
                 }
             }
@@ -483,6 +509,7 @@ struct FilePreviewSheet: View {
                             }
                             Button {
                                 onSaveToVault(url)
+                                vaultSavedToast = true
                             } label: {
                                 Label("Save to Vault", systemImage: "lock.shield")
                             }
@@ -492,7 +519,12 @@ struct FilePreviewSheet: View {
                     }
                 }
             }
-            .fileExporter(isPresented: $showExporter, document: EmptyDocument(), contentType: .data, defaultFilename: state.fileName) { _ in }
+            .fileExporter(
+                isPresented: $showExporter,
+                document: state.localURL.map { URLFileDocument(url: $0) },
+                contentType: .data,
+                defaultFilename: state.fileName
+            ) { _ in }
         }
     }
 }
@@ -532,9 +564,19 @@ private struct QuickLookSheetWrapper: UIViewControllerRepresentable {
 }
 
 import UniformTypeIdentifiers
-private struct EmptyDocument: FileDocument {
+struct URLFileDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.data] }
-    init() {}
-    init(configuration: ReadConfiguration) throws {}
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: Data()) }
+    let url: URL
+
+    init(url: URL) {
+        self.url = url
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        throw CocoaError(.fileReadUnsupportedScheme)
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        try FileWrapper(url: url, options: .immediate)
+    }
 }

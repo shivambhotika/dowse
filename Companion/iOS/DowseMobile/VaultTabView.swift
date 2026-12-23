@@ -60,7 +60,7 @@ struct VaultTabView: View {
                     }
                 } else {
                     List {
-                        ForEach(["ID", "Bank", "Travel", "Recovery"], id: \.self) { groupName in
+                        ForEach(["ID", "Bank", "Travel", "Recovery", "Other"], id: \.self) { groupName in
                             let groupItems = items(in: groupName)
                             if !groupItems.isEmpty {
                                 Section(groupName) {
@@ -150,8 +150,9 @@ struct VaultTabView: View {
                         }
                         ToolbarItem(placement: .topBarTrailing) {
                             Button("Save") {
+                                let picked = availableEssentials.filter { selectedIDs.contains($0.fileID) }
                                 showPicker = false
-                                Task { await vault.syncEssentials(from: client) }
+                                Task { await vault.syncSelected(picked, from: client) }
                             }
                             .disabled(selectedIDs.isEmpty)
                         }
@@ -170,11 +171,17 @@ struct VaultTabView: View {
     private func items(in group: String) -> [VaultItem] {
         vault.items.filter { item in
             let cat = item.category.lowercased()
+            let lower = item.fileName.lowercased()
+            let isID = cat == "id_proof" || lower.contains("passport") || lower.contains("aadhaar")
+            let isBank = cat == "bank_doc" || cat == "tax_return" || cat == "invoice_receipt"
+            let isTravel = cat == "travel"
+            let isRecovery = cat == "credentials" || cat == "recovery"
             switch group {
-            case "ID": return cat == "id_proof" || item.fileName.lowercased().contains("passport") || item.fileName.lowercased().contains("aadhaar")
-            case "Bank": return cat == "bank_doc" || cat == "tax_return" || cat == "invoice_receipt"
-            case "Travel": return cat == "travel"
-            case "Recovery": return cat == "credentials" || cat == "recovery"
+            case "ID": return isID
+            case "Bank": return isBank
+            case "Travel": return isTravel
+            case "Recovery": return isRecovery
+            case "Other": return !isID && !isBank && !isTravel && !isRecovery
             default: return false
             }
         }
