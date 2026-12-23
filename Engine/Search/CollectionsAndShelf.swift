@@ -501,3 +501,25 @@ public enum OnboardingStateStore {
         }
     }
 }
+
+/// Parses dropped string payloads for the File Shelf: handles both multi-row JSON (`dowse-paths:...`)
+/// and plain file URL / path strings from Finder or the Library grid (Bug 19).
+public enum ShelfDropParser {
+    public static func parsePaths(fromString raw: String) -> [String] {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        if trimmed.hasPrefix("dowse-paths:") {
+            let json = String(trimmed.dropFirst("dowse-paths:".count))
+            guard let data = json.data(using: .utf8),
+                  let paths = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+            return paths.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+        }
+        if let url = URL(string: trimmed), url.isFileURL {
+            return [url.standardizedFileURL.path]
+        }
+        if trimmed.hasPrefix("/") {
+            return [URL(fileURLWithPath: trimmed).standardizedFileURL.path]
+        }
+        return []
+    }
+}

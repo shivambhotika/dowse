@@ -1225,17 +1225,21 @@ struct LibraryBrowserView: View {
         for provider in providers {
             if provider.canLoadObject(ofClass: NSString.self) {
                 _ = provider.loadObject(ofClass: NSString.self) { obj, _ in
-                    guard let s = obj as? String, s.hasPrefix("dowse-paths:") else { return }
-                    let json = String(s.dropFirst("dowse-paths:".count))
-                    guard let data = json.data(using: .utf8),
-                          let paths = try? JSONDecoder().decode([String].self, from: data) else { return }
+                    guard let s = obj as? String else { return }
+                    let paths = ShelfDropParser.parsePaths(fromString: s)
+                    guard !paths.isEmpty else { return }
                     Task { @MainActor in
-                        for rawPath in paths {
-                            let path = URL(fileURLWithPath: rawPath).standardizedFileURL.path
+                        for path in paths {
+                            let url = URL(fileURLWithPath: path)
                             if let fid = try? state.database.queue.read({ db in
                                 try String.fetchOne(db, sql: "SELECT id FROM files WHERE current_path = ? AND is_deleted = 0 LIMIT 1", arguments: [path])
                             }) {
                                 state.addToShelf(fileID: fid)
+                            } else if state.indexSingleFile(url: url),
+                                      let newID = try? state.database.queue.read({ db in
+                                          try String.fetchOne(db, sql: "SELECT id FROM files WHERE current_path = ? AND is_deleted = 0 LIMIT 1", arguments: [path])
+                                      }) {
+                                state.addToShelf(fileID: newID)
                             }
                         }
                         shelfItems = FileShelfStore(database: state.database).resolvedItems()
@@ -1773,6 +1777,12 @@ struct InboxView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("dowse.datesUpdated"))) { _ in
             loadComingUp()
+            NotificationCenter.default.post(name: Notification.Name("dowse.syncNotifications"), object: nil)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("dowse.openFactPreview"))) { note in
+            if let fact = note.object as? DatedFact {
+                previewedFact = fact
+            }
         }
         .sheet(item: $previewedFact) { fact in
             VStack(spacing: 0) {
@@ -1843,11 +1853,13 @@ struct InboxView: View {
                                 let until = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
                                 DatedFactStore(database: state.database).snooze(fileID: fact.fileID, kind: fact.kind, isoDate: fact.isoDate, until: until)
                                 loadComingUp()
+                                syncNotificationsAfterChange()
                             }
                             Button("Remind next week") {
                                 let until = Calendar.current.date(byAdding: .day, value: 7, to: Date()) ?? Date()
                                 DatedFactStore(database: state.database).snooze(fileID: fact.fileID, kind: fact.kind, isoDate: fact.isoDate, until: until)
                                 loadComingUp()
+                                syncNotificationsAfterChange()
                             }
                             if let target = fact.parsedDate,
                                let weekBefore = Calendar.current.date(byAdding: .day, value: -7, to: target),
@@ -1855,16 +1867,19 @@ struct InboxView: View {
                                 Button("Remind 1 week before") {
                                     DatedFactStore(database: state.database).snooze(fileID: fact.fileID, kind: fact.kind, isoDate: fact.isoDate, until: weekBefore)
                                     loadComingUp()
+                                    syncNotificationsAfterChange()
                                 }
                             }
                             Divider()
                             Button("Not a Real Date") {
                                 DatedFactStore(database: state.database).dismiss(fileID: fact.fileID, kind: fact.kind, isoDate: fact.isoDate, reason: "not_real_date")
                                 loadComingUp()
+                                syncNotificationsAfterChange()
                             }
                             Button("Hide This Document") {
                                 DatedFactStore(database: state.database).dismiss(fileID: fact.fileID, kind: fact.kind, isoDate: fact.isoDate, reason: "hide_document")
                                 loadComingUp()
+                                syncNotificationsAfterChange()
                             }
                         } label: {
                             Image(systemName: "ellipsis.circle")
@@ -1922,6 +1937,10 @@ struct InboxView: View {
                 self.comingUp = grouped
             }
         }
+    }
+
+    private func syncNotificationsAfterChange() {
+        NotificationCenter.default.post(name: Notification.Name("dowse.syncNotifications"), object: nil)
     }
 
     private func loadSuggestions() {

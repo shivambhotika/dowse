@@ -156,4 +156,49 @@ struct StepAReviewTests {
         #expect(store.facts(forNaturalQuery: "what expires soon", now: now).map(\.fileID) == ["p1"])
         #expect(store.facts(forNaturalQuery: "expiring this month", now: now).map(\.fileID) == ["p1"])
     }
+
+    // MARK: - #19 ShelfDropParser handles both multi-row JSON and plain file URLs
+
+    @Test("#19 ShelfDropParser accepts dowse-paths JSON, file:// URLs, and raw paths")
+    func shelfDropParser() {
+        #expect(ShelfDropParser.parsePaths(fromString: "dowse-paths:[\"/tmp/a.pdf\",\"/tmp/b.pdf\"]") == ["/tmp/a.pdf", "/tmp/b.pdf"])
+        #expect(ShelfDropParser.parsePaths(fromString: "file:///tmp/from-finder.pdf") == ["/tmp/from-finder.pdf"])
+        #expect(ShelfDropParser.parsePaths(fromString: "/tmp/plain.txt") == ["/tmp/plain.txt"])
+        #expect(ShelfDropParser.parsePaths(fromString: "not-a-path").isEmpty)
+    }
+
+    // MARK: - #20 Notification scheduler skips past due dates and remembers sent reminders
+
+    @Test("#20 Scheduler never reminds after due date and never repeats sent IDs")
+    func notificationSchedulerNoPastNoRepeat() throws {
+        let (root, db) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let cal = Calendar(identifier: .gregorian)
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 20, hour: 12))!
+        let ts = now.timeIntervalSince1970
+        try db.write { d in
+            try d.execute(sql: """
+                INSERT INTO files (id, file_inode, volume_uuid, current_path, file_name, file_extension, byte_size, created_at, modified_at, is_deleted)
+                VALUES ('past', 1, 'V', '/tmp/past.pdf', 'Past.pdf', 'pdf', 100, ?, ?, 0),
+                       ('future', 2, 'V', '/tmp/future.pdf', 'Future.pdf', 'pdf', 100, ?, ?, 0)
+                """, arguments: [ts, ts, ts, ts])
+            try d.execute(sql: """
+                INSERT INTO dated_facts (id, file_id, fact_kind, fact_date, page_number, sentence, file_mtime, created_at)
+                VALUES ('df-past', 'past', 'payment_due', '2026-12-18', 1, 'Due 18 Dec 2026', ?, ?),
+                       ('df-future', 'future', 'payment_due', '2027-01-10', 1, 'Due 10 Jan 2027', ?, ?)
+                """, arguments: [ts, ts, ts, ts])
+        }
+
+        let store = DatedFactStore(database: db)
+        let sender = FakeNotificationSender()
+        let scheduler = DatedFactNotificationScheduler(store: store, database: db)
+
+        let first = scheduler.sync(enabled: true, showDocumentNames: true, sender: sender, now: now, calendar: cal)
+        #expect(first.map(\.fileID) == ["future"])
+
+        scheduler.markSent(identifier: first[0].identifier)
+        let second = scheduler.sync(enabled: true, showDocumentNames: true, sender: sender, now: now, calendar: cal)
+        #expect(second.isEmpty)
+    }
 }

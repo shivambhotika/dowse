@@ -267,7 +267,7 @@ private struct FoldersSettingsTab: View {
     }
 }
 
-private struct MacNotificationSender: NotificationDelivering {
+struct MacNotificationSender: NotificationDelivering {
     func cancelAll() {
         UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
     }

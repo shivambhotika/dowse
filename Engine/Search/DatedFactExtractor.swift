@@ -31,6 +31,28 @@ public struct DatedFact: Sendable, Identifiable, Equatable {
     public var sentence: String
     public var fileMtime: Double
 
+    public init(
+        id: String,
+        fileID: String,
+        fileName: String,
+        path: String,
+        kind: Kind,
+        isoDate: String,
+        pageNumber: Int? = nil,
+        sentence: String,
+        fileMtime: Double
+    ) {
+        self.id = id
+        self.fileID = fileID
+        self.fileName = fileName
+        self.path = path
+        self.kind = kind
+        self.isoDate = isoDate
+        self.pageNumber = pageNumber
+        self.sentence = sentence
+        self.fileMtime = fileMtime
+    }
+
     public var parsedDate: Date? {
         Self.isoFormatter.date(from: isoDate)
     }
@@ -516,12 +538,16 @@ public protocol NotificationDelivering: Sendable {
 }
 
 /// Schedules at most one local notification per upcoming date (7 days before, or next morning at 09:00).
-/// Respects Remind Me Later, Not a Real Date, and Hide This Document via `DatedFactStore.upcoming(now:)`.
+/// Never reminds after the due date, remembers already-sent reminder IDs so none repeat,
+/// and respects Remind Me Later, Not a Real Date, and Hide This Document via `DatedFactStore.upcoming(now:)`.
 public struct DatedFactNotificationScheduler: Sendable {
+    public static let sentIDsKey = "sentNotificationIDsJSON"
     private let store: DatedFactStore
+    private let database: BrainDatabase?
 
-    public init(store: DatedFactStore) {
+    public init(store: DatedFactStore, database: BrainDatabase? = nil) {
         self.store = store
+        self.database = database
     }
 
     public func sync(
@@ -534,6 +560,15 @@ public struct DatedFactNotificationScheduler: Sendable {
         sender.cancelAll()
         guard enabled else { return [] }
 
+        let sentIDs: Set<String> = {
+            guard let db = database,
+                  let raw = try? db.setting(forKey: Self.sentIDsKey),
+                  let data = raw.data(using: .utf8),
+                  let list = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+            return Set(list)
+        }()
+
+        let startOfToday = calendar.startOfDay(for: now)
         let upcoming = store.upcoming(limit: 50, now: now)
         let tomorrowMorning: Date = {
             let nextDay = calendar.date(byAdding: .day, value: 1, to: now) ?? now.addingTimeInterval(86_400)
@@ -548,7 +583,9 @@ public struct DatedFactNotificationScheduler: Sendable {
         var planned: [PlannedNotification] = []
         for fact in upcoming {
             let id = "dowse.date.\(fact.fileID).\(fact.kind.rawValue).\(fact.isoDate)"
-            guard seen.insert(id).inserted, let target = fact.parsedDate else { continue }
+            guard seen.insert(id).inserted, !sentIDs.contains(id), let target = fact.parsedDate else { continue }
+            // Never remind after the due date (Bug 20).
+            if target < startOfToday { continue }
             guard let sevenBeforeRaw = calendar.date(byAdding: .day, value: -7, to: target) else { continue }
             var comps = calendar.dateComponents([.year, .month, .day], from: sevenBeforeRaw)
             comps.hour = 9
@@ -556,6 +593,8 @@ public struct DatedFactNotificationScheduler: Sendable {
             comps.second = 0
             let sevenBefore = calendar.date(from: comps) ?? sevenBeforeRaw
             let fireDate = sevenBefore > now ? sevenBefore : tomorrowMorning
+            // Also skip if tomorrow morning would fall after the due date.
+            if calendar.startOfDay(for: fireDate) > target { continue }
 
             let title = showDocumentNames ? fact.fileName : "Upcoming date"
             let body = showDocumentNames
@@ -575,5 +614,19 @@ public struct DatedFactNotificationScheduler: Sendable {
         }
         sender.schedule(planned)
         return planned
+    }
+
+    public func markSent(identifier: String) {
+        guard let db = database else { return }
+        var sent: Set<String> = {
+            guard let raw = try? db.setting(forKey: Self.sentIDsKey),
+                  let data = raw.data(using: .utf8),
+                  let list = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+            return Set(list)
+        }()
+        sent.insert(identifier)
+        if let data = try? JSONEncoder().encode(sent.sorted()) {
+            try? db.setSetting(String(decoding: data, as: UTF8.self), forKey: Self.sentIDsKey)
+        }
     }
 }

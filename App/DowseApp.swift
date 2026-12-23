@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UserNotifications
 import Engine
 import AppUI
 import DesignSystem
@@ -115,13 +116,14 @@ struct DowseApp: App {
 }
 
 @MainActor
-final class DowseAppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
+final class DowseAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate, ObservableObject {
     var state: DowseAppState? {
         AppServices.state
     }
     private var statusItem: NSStatusItem?
     private let commandBarController = CommandBarController()
     private var commandBarHost: CommandBarHost?
+    private var notificationObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if DEBUG
@@ -134,8 +136,61 @@ final class DowseAppDelegate: NSObject, NSApplicationDelegate, ObservableObject 
         }
         #endif
 
+        UNUserNotificationCenter.current().delegate = self
+        notificationObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("dowse.syncNotifications"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.syncNotifications() }
+        }
         setupMenuBarItem()
         registerDefaultHotkey()
+        syncNotifications()
+    }
+
+    func syncNotifications() {
+        guard let state else { return }
+        let enabled = UserDefaults.standard.bool(forKey: "dowse.notificationsEnabled")
+        let showNames = UserDefaults.standard.bool(forKey: "dowse.notificationsShowNames")
+        _ = DatedFactNotificationScheduler(store: DatedFactStore(database: state.database), database: state.database)
+            .sync(enabled: enabled, showDocumentNames: showNames, sender: MacNotificationSender())
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let info = response.notification.request.content.userInfo
+        let identifier = response.notification.request.identifier
+        let fileID = (info["fileID"] as? String) ?? ""
+        let path = (info["path"] as? String) ?? ""
+        let rawPage = (info["pageNumber"] as? Int) ?? 0
+        let pageNumber: Int? = rawPage > 0 ? rawPage : nil
+        let sentence = (info["sentence"] as? String) ?? ""
+        Task { @MainActor in
+            if let db = AppServices.state?.database {
+                DatedFactNotificationScheduler(store: DatedFactStore(database: db), database: db)
+                    .markSent(identifier: identifier)
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            if !fileID.isEmpty, !path.isEmpty {
+                let fact = DatedFact(
+                    id: identifier,
+                    fileID: fileID,
+                    fileName: (path as NSString).lastPathComponent,
+                    path: path,
+                    kind: .expires,
+                    isoDate: "",
+                    pageNumber: pageNumber,
+                    sentence: sentence,
+                    fileMtime: 0
+                )
+                NotificationCenter.default.post(name: Notification.Name("dowse.openFactPreview"), object: fact)
+            }
+        }
+        completionHandler()
     }
 
     /// Menu bar glyph: the gold line and dot, 18 pt template image.
