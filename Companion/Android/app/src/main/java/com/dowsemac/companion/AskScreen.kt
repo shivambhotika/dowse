@@ -10,7 +10,9 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -28,6 +30,8 @@ fun AskScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var openingName by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    var openError by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
     val examples = listOf(
         "When does my lease renew?",
         "What bills are due this month?",
@@ -45,6 +49,15 @@ fun AskScreen(
             }
         }
         HorizontalDivider()
+        if (openingName != null) {
+            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                Text("Opening $openingName…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        if (openError != null) {
+            Text(openError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        }
 
         if (vm.askHistory.isEmpty() && !vm.isAsking && vm.askError == null) {
             Column(modifier = Modifier.weight(1f).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -76,15 +89,30 @@ fun AskScreen(
                                     color = MaterialTheme.colorScheme.surfaceVariant,
                                     shape = MaterialTheme.shapes.small,
                                     modifier = Modifier.fillMaxWidth().clickable {
+                                        if (src.fileID.isBlank()) {
+                                            openError = "This source is missing a file ID."
+                                            return@clickable
+                                        }
+                                        openError = null
+                                        openingName = src.fileName
                                         scope.launch {
-                                            runCatching {
-                                                val f = client.downloadFile(src.path, src.fileName, File(context.cacheDir, "shared_files"))
-                                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
-                                                val intent = Intent(Intent.ACTION_VIEW).apply {
-                                                    setDataAndType(uri, context.contentResolver.getType(uri) ?: "*/*")
-                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            try {
+                                                val f = client.downloadFile(src.fileID, src.fileName, File(context.cacheDir, "shared_files"))
+                                                try {
+                                                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+                                                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                        setDataAndType(uri, context.contentResolver.getType(uri) ?: "*/*")
+                                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                    }
+                                                    context.startActivity(Intent.createChooser(intent, "Open source"))
+                                                } catch (_: Exception) {
+                                                    openError = "This file couldn't be opened on this phone."
                                                 }
-                                                context.startActivity(Intent.createChooser(intent, "Open source"))
+                                            } catch (_: kotlinx.coroutines.CancellationException) {
+                                            } catch (e: Exception) {
+                                                openError = DowseApiClient.friendlyError(e)
+                                            } finally {
+                                                openingName = null
                                             }
                                         }
                                     }
@@ -132,6 +160,15 @@ fun AskScreen(
         }
 
         HorizontalDivider()
+        if (openingName != null) {
+            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                Text("Opening $openingName…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        if (openError != null) {
+            Text(openError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        }
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,

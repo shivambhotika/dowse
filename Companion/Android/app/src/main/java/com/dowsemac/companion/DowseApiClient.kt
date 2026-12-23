@@ -42,6 +42,7 @@ data class SearchHit(
 
 data class AskSourceItem(
     val index: Int,
+    val fileID: String,
     val fileName: String,
     val path: String,
     val pageNumber: Int?,
@@ -57,11 +58,45 @@ data class AskAnswer(
 )
 
 data class ComingUpItem(
+    val id: String,
     val fileID: String,
     val fileName: String,
-    val kind: String,
-    val date: String
+    val kindLabel: String,
+    val displayDate: String,
+    val pageNumber: Int?
 )
+
+data class ParsedPairingLink(
+    val secret: String,
+    val fingerprint: String,
+    val addresses: List<String>,
+    val macName: String
+)
+
+object PairingLinkParser {
+    /** Parses real `CompanionCore.PairingLink` URLs: `dowse://pair?s=...&fp=...&u=...&u=...&name=...` */
+    fun parse(rawUri: String): ParsedPairingLink? {
+        if (!rawUri.startsWith("dowse://")) return null
+        val query = rawUri.substringAfter('?', "")
+        if (query.isEmpty()) return null
+        var secret = ""
+        var fp = ""
+        var name = "Mac"
+        val addrs = mutableListOf<String>()
+        for (pair in query.split('&')) {
+            val k = pair.substringBefore('=')
+            val v = java.net.URLDecoder.decode(pair.substringAfter('=', ""), "UTF-8")
+            when (k) {
+                "s", "secret" -> if (v.isNotBlank()) secret = v
+                "fp" -> if (v.isNotBlank()) fp = v
+                "u", "addr" -> if (v.isNotBlank()) addrs.add(v)
+                "name" -> if (v.isNotBlank()) name = v
+            }
+        }
+        if (secret.isBlank() || fp.isBlank() || addrs.isEmpty()) return null
+        return ParsedPairingLink(secret, fp, addrs, name)
+    }
+}
 
 class CompanionException(message: String, val code: Int = 0) : Exception(message)
 
@@ -218,16 +253,20 @@ class DowseApiClient(
             conn.setRequestProperty("Authorization", "Bearer ${token.orEmpty()}")
             if (conn.responseCode != 200) return@withContext emptyList<ComingUpItem>()
             val json = JSONObject(conn.inputStream.bufferedReader().readText())
-            val radar = json.optJSONArray("radar") ?: return@withContext emptyList<ComingUpItem>()
+            val list = json.optJSONArray("comingUp") ?: return@withContext emptyList<ComingUpItem>()
             val out = mutableListOf<ComingUpItem>()
-            for (i in 0 until minOf(3, radar.length())) {
-                val row = radar.getJSONObject(i)
+            for (i in 0 until minOf(3, list.length())) {
+                val row = list.getJSONObject(i)
+                val id = row.optString("id").ifBlank { "${row.optString("fileID")}-${row.optString("date")}" }
+                val kind = row.optString("kind", "Date")
                 out.add(
                     ComingUpItem(
+                        id = id,
                         fileID = row.optString("fileID"),
                         fileName = row.optString("fileName"),
-                        kind = row.optString("category", "Date"),
-                        date = row.optString("printedDate", "")
+                        kindLabel = row.optString("kindLabel", kind),
+                        displayDate = row.optString("displayDate", row.optString("date", "")),
+                        pageNumber = if (row.isNull("pageNumber")) null else row.optInt("pageNumber")
                     )
                 )
             }
@@ -321,6 +360,7 @@ class DowseApiClient(
                     sources.add(
                         AskSourceItem(
                             index = src.optInt("index"),
+                            fileID = src.optString("fileID", ""),
                             fileName = src.optString("fileName"),
                             path = src.optString("path"),
                             pageNumber = if (src.isNull("pageNumber")) null else src.optInt("pageNumber"),
@@ -342,19 +382,41 @@ class DowseApiClient(
         }
     }
 
-    /** Downloads a file using the `Authorization` header into `destDir` (for FileProvider viewing). */
+    /** Downloads a file using the `Authorization` header into `destDir` (for FileProvider viewing).
+     * Cancelling the coroutine aborts the stream, closes the connection, and deletes the partial file. */
     suspend fun downloadFile(fileID: String, fileName: String, destDir: File): File = withContext(Dispatchers.IO) {
         val conn = openPinned("${baseUrl()}/api/file?id=${URLEncoder.encode(fileID, "UTF-8")}")
         conn.setRequestProperty("Authorization", "Bearer ${token.orEmpty()}")
-        val status = conn.responseCode
-        if (status == 401) throw CompanionException("Pair with your Mac again.", 401)
-        if (status == 202) throw CompanionException("This file is still downloading from iCloud on your Mac.", 202)
-        if (status >= 400) throw CompanionException("This file isn't available right now.", status)
-        if (!destDir.exists()) destDir.mkdirs()
         val safe = fileName.replace(Regex("[/\\\\:]"), "_").ifBlank { "file" }
         val out = File(destDir, safe)
-        conn.inputStream.use { input -> out.outputStream().use { input.copyTo(it) } }
-        out
+        try {
+            val status = conn.responseCode
+            if (status == 401) throw CompanionException("Pair with your Mac again.", 401)
+            if (status == 202) throw CompanionException("This file is still downloading from iCloud on your Mac.", 202)
+            if (status >= 400) throw CompanionException("This file isn't available right now.", status)
+            if (!destDir.exists()) destDir.mkdirs()
+            val buf = ByteArray(16 * 1024)
+            conn.inputStream.use { input ->
+                out.outputStream().use { output ->
+                    while (true) {
+                        kotlinx.coroutines.currentCoroutineContext().let { ctx ->
+                            if (!ctx[kotlinx.coroutines.Job]!!.isActive) {
+                                throw kotlinx.coroutines.CancellationException("Download cancelled")
+                            }
+                        }
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        output.write(buf, 0, n)
+                    }
+                }
+            }
+            out
+        } catch (e: Throwable) {
+            runCatching { if (out.exists()) out.delete() }
+            throw e
+        } finally {
+            runCatching { conn.disconnect() }
+        }
     }
 
     companion object {

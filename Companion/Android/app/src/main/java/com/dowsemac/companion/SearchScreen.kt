@@ -58,20 +58,26 @@ fun SearchScreen(
         downloadJob = scope.launch {
             try {
                 val out = client.downloadFile(fileID, fileName, File(context.cacheDir, "shared_files"))
-                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", out)
-                val intent = if (shareOnly) {
-                    Intent(Intent.ACTION_SEND).apply {
-                        type = context.contentResolver.getType(uri) ?: "*/*"
-                        putExtra(Intent.EXTRA_STREAM, uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                try {
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", out)
+                    val intent = if (shareOnly) {
+                        Intent(Intent.ACTION_SEND).apply {
+                            type = context.contentResolver.getType(uri) ?: "*/*"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                    } else {
+                        Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, context.contentResolver.getType(uri) ?: "*/*")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
                     }
-                } else {
-                    Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, context.contentResolver.getType(uri) ?: "*/*")
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
+                    context.startActivity(Intent.createChooser(intent, if (shareOnly) "Share file" else "Open file"))
+                } catch (_: Exception) {
+                    openError = "This file couldn't be opened on this phone."
                 }
-                context.startActivity(Intent.createChooser(intent, if (shareOnly) "Share file" else "Open file"))
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                // Cancelling must not show an error (Bug 15).
             } catch (e: Exception) {
                 openError = DowseApiClient.friendlyError(e)
             } finally {
@@ -198,7 +204,7 @@ fun SearchScreen(
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                             )
                         }
-                        items(vm.comingUp, key = { "cu-${it.fileID}" }) { item ->
+                        items(vm.comingUp, key = { it.id }) { item ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -213,7 +219,7 @@ fun SearchScreen(
                                 Icon(Icons.Outlined.CalendarToday, contentDescription = null, tint = oreTextColor(), modifier = Modifier.size(20.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(item.fileName, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("${item.kind} · ${item.date}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("${item.kindLabel} · ${item.displayDate}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                             HorizontalDivider()

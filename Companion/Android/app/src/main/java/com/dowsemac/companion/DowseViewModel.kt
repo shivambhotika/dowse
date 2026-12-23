@@ -29,7 +29,35 @@ class DowseViewModel : ViewModel() {
     var askError by mutableStateOf<String?>(null)
     var askHistory by mutableStateOf<List<AskTurn>>(emptyList())
 
+    // Typed pairing state kept across rotation (Bug 18).
+    var pairingShowManual by mutableStateOf(false)
+    var pairingAddress by mutableStateOf("")
+    var pairingCode by mutableStateOf("")
+    var pairingFingerprint by mutableStateOf<String?>(null)
+
     private var searchJob: Job? = null
+
+    fun clearSession(cacheDir: java.io.File) {
+        searchJob?.cancel()
+        selectedTab = 0
+        showSettings = false
+        query = ""
+        selectedKind = "all"
+        results = emptyList()
+        recentFiles = emptyList()
+        comingUp = emptyList()
+        searchError = null
+        isSearching = false
+        isConnected = false
+        askInput = ""
+        askError = null
+        askHistory = emptyList()
+        pairingShowManual = false
+        pairingAddress = ""
+        pairingCode = ""
+        pairingFingerprint = null
+        runCatching { java.io.File(cacheDir, "shared_files").deleteRecursively() }
+    }
 
     fun loadIdle(client: DowseApiClient) {
         isSearching = true

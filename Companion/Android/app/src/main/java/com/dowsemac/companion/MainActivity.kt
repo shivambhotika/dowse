@@ -73,28 +73,46 @@ private fun DowseAppRoot(
     vm: DowseViewModel = viewModel()
 ) {
     val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
     var paired by remember { mutableStateOf(!client.token.isNullOrBlank()) }
     var macHost by remember { mutableStateOf(initialHost) }
+    var pendingLink by remember { mutableStateOf<ParsedPairingLink?>(null) }
     var linkError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(pendingUri) {
         val uri = pendingUri ?: return@LaunchedEffect
-        val secret = uri.getQueryParameter("secret")
-        val fp = uri.getQueryParameter("fp")
-        val addrs = uri.getQueryParameters("addr")
         onClearPendingUri()
-        if (!secret.isNullOrBlank() && !fp.isNullOrBlank() && addrs.isNotEmpty()) {
-            scope.launch {
-                try {
-                    val (tok, host) = client.pairWithSecret(addrs, secret, fp)
-                    macHost = host
-                    onPersist(client.serverUrl, host, tok, client.pinnedFingerprint)
-                    paired = true
-                } catch (e: Exception) {
-                    linkError = DowseApiClient.friendlyError(e)
-                }
-            }
+        val parsed = PairingLinkParser.parse(uri.toString())
+        if (parsed != null) {
+            pendingLink = parsed
         }
+    }
+
+    if (pendingLink != null) {
+        val link = pendingLink!!
+        val title = if (paired) "Replace $macHost with ${link.macName}?" else "Connect to ${link.macName}?"
+        AlertDialog(
+            onDismissRequest = { pendingLink = null },
+            title = { Text(title) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingLink = null
+                    scope.launch {
+                        try {
+                            val (tok, host) = client.pairWithSecret(link.addresses, link.secret, link.fingerprint)
+                            macHost = host
+                            onPersist(client.serverUrl, host, tok, client.pinnedFingerprint)
+                            paired = true
+                        } catch (e: Exception) {
+                            linkError = DowseApiClient.friendlyError(e)
+                        }
+                    }
+                }) { Text("Connect") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingLink = null }) { Text("Cancel") }
+            }
+        )
     }
 
     if (linkError != null) {
@@ -109,6 +127,7 @@ private fun DowseAppRoot(
     when {
         !paired -> PairingScreen(
             client = client,
+            vm = vm,
             onPaired = { host, tok, fp ->
                 macHost = host
                 onPersist(client.serverUrl, host, tok, fp)
@@ -124,7 +143,7 @@ private fun DowseAppRoot(
                 client.token = null
                 client.pinnedFingerprint = null
                 onPersist("", "Mac", null, null)
-                vm.showSettings = false
+                vm.clearSession(context.cacheDir)
                 paired = false
             },
             onDone = { vm.showSettings = false }

@@ -20,18 +20,18 @@ import kotlinx.coroutines.launch
 @Composable
 fun PairingScreen(
     client: DowseApiClient,
+    vm: DowseViewModel,
     onPaired: (host: String, token: String, fingerprint: String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var showManual by remember { mutableStateOf(false) }
-    var address by remember { mutableStateOf(client.serverUrl.ifBlank { "10.0.2.2:7842" }) }
-    var code by remember { mutableStateOf("") }
-    var fetchedFingerprint by remember { mutableStateOf<String?>(null) }
+    var address by remember { mutableStateOf(vm.pairingAddress) }
+    var code by remember { mutableStateOf(vm.pairingCode) }
+    var fetchedFingerprint by remember { mutableStateOf(vm.pairingFingerprint) }
     var isWorking by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
     Scaffold { padding ->
-        if (!showManual) {
+        if (!vm.pairingShowManual) {
             Column(
                 modifier = Modifier
                     .padding(padding)
@@ -78,7 +78,7 @@ fun PairingScreen(
                 }
                 Spacer(Modifier.weight(1f))
                 Button(
-                    onClick = { showManual = true },
+                    onClick = { vm.pairingShowManual = true },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
                 ) {
                     Text("Enter Code Instead", fontWeight = FontWeight.SemiBold)
@@ -100,14 +100,21 @@ fun PairingScreen(
                     .imePadding(),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                TextButton(onClick = { showManual = false; errorText = null }) {
+                TextButton(onClick = { vm.pairingShowManual = false; errorText = null }) {
                     Text("Back")
                 }
                 Text("Connect to your Mac", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 OutlinedTextField(
                     value = address,
-                    onValueChange = { address = it; fetchedFingerprint = null; errorText = null },
+                    onValueChange = {
+                        address = it
+                        vm.pairingAddress = it
+                        fetchedFingerprint = null
+                        vm.pairingFingerprint = null
+                        errorText = null
+                    },
                     label = { Text("Mac address") },
+                    placeholder = { Text("e.g. 192.168.1.4:7842") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -118,7 +125,9 @@ fun PairingScreen(
                             errorText = null
                             scope.launch {
                                 try {
-                                    fetchedFingerprint = client.fetchServerFingerprint(address)
+                                    val fp = client.fetchServerFingerprint(address)
+                                    fetchedFingerprint = fp
+                                    vm.pairingFingerprint = fp
                                 } catch (e: Exception) {
                                     errorText = DowseApiClient.friendlyError(e)
                                 } finally {
@@ -140,7 +149,7 @@ fun PairingScreen(
                     )
                     OutlinedTextField(
                         value = code,
-                        onValueChange = { code = it; errorText = null },
+                        onValueChange = { code = it; vm.pairingCode = it; errorText = null },
                         label = { Text("6-digit code shown on Mac") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
