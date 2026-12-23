@@ -300,6 +300,7 @@ public struct DatedFactStore: Sendable {
         let ninetyAgo = fmt.string(from: cal.date(byAdding: .day, value: -90, to: now) ?? now)
         let thirtyAhead = fmt.string(from: cal.date(byAdding: .day, value: 30, to: now) ?? now)
 
+        let nowTs = now.timeIntervalSince1970
         func fetch(whereClause: String, args: [DatabaseValueConvertible]) -> [DatedFact] {
             (try? database.queue.read { db in
                 try Row.fetchAll(db, sql: """
@@ -311,14 +312,14 @@ public struct DatedFactStore: Sendable {
                         SELECT 1 FROM dated_fact_dismissals d
                         WHERE d.file_id = df.file_id
                           AND (
-                            (d.reason = 'hide_document')
-                            OR (d.fact_kind = df.fact_kind AND d.fact_date = df.fact_date)
+                            (d.reason = 'hide_document' AND (d.snooze_until IS NULL OR d.snooze_until > ?))
+                            OR (d.fact_kind = df.fact_kind AND d.fact_date = df.fact_date AND (d.snooze_until IS NULL OR d.snooze_until > ?))
                           )
                     )
                     AND \(whereClause)
                     ORDER BY df.fact_date ASC
                     LIMIT ?
-                    """, arguments: StatementArguments(args + [limitPerGroup])).compactMap { row in
+                    """, arguments: StatementArguments([nowTs, nowTs] + args + [limitPerGroup])).compactMap { row in
                     guard let kindRaw = row["fact_kind"] as String?,
                           let kind = DatedFact.Kind(rawValue: kindRaw) else { return nil }
                     return DatedFact(
@@ -342,8 +343,9 @@ public struct DatedFactStore: Sendable {
         return GroupedFacts(overdue: overdue, next30Days: next30, later: later)
     }
 
-    public func upcoming(limit: Int = 50) -> [DatedFact] {
-        (try? database.queue.read { db in
+    public func upcoming(limit: Int = 50, now: Date = Date()) -> [DatedFact] {
+        let nowTs = now.timeIntervalSince1970
+        return (try? database.queue.read { db in
             try Row.fetchAll(db, sql: """
                 SELECT df.id, df.file_id, f.file_name, f.current_path, df.fact_kind,
                        df.fact_date, df.page_number, df.sentence, df.file_mtime
@@ -353,13 +355,13 @@ public struct DatedFactStore: Sendable {
                     SELECT 1 FROM dated_fact_dismissals d
                     WHERE d.file_id = df.file_id
                       AND (
-                        (d.reason = 'hide_document')
-                        OR (d.fact_kind = df.fact_kind AND d.fact_date = df.fact_date)
+                        (d.reason = 'hide_document' AND (d.snooze_until IS NULL OR d.snooze_until > ?))
+                        OR (d.fact_kind = df.fact_kind AND d.fact_date = df.fact_date AND (d.snooze_until IS NULL OR d.snooze_until > ?))
                       )
                 )
                 ORDER BY df.fact_date ASC
                 LIMIT ?
-                """, arguments: [limit]).compactMap { row in
+                """, arguments: [nowTs, nowTs, limit]).compactMap { row in
                 guard let kindRaw = row["fact_kind"] as String?,
                       let kind = DatedFact.Kind(rawValue: kindRaw) else { return nil }
                 return DatedFact(
@@ -381,9 +383,34 @@ public struct DatedFactStore: Sendable {
         let now = Date().timeIntervalSince1970
         try? database.write { db in
             try db.execute(sql: """
-                INSERT OR REPLACE INTO dated_fact_dismissals (file_id, fact_kind, fact_date, reason, created_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT OR REPLACE INTO dated_fact_dismissals (file_id, fact_kind, fact_date, reason, created_at, snooze_until)
+                VALUES (?, ?, ?, ?, ?, NULL)
                 """, arguments: [fileID, kind.rawValue, isoDate, reason, now])
+        }
+    }
+
+    /// Hides a dated fact until `until` (used by "Remind Me Later": tomorrow, next week, or 1 week before the date).
+    public func snooze(fileID: String, kind: DatedFact.Kind, isoDate: String, until: Date, now: Date = Date()) {
+        try? database.write { db in
+            try db.execute(sql: """
+                INSERT OR REPLACE INTO dated_fact_dismissals (file_id, fact_kind, fact_date, reason, created_at, snooze_until)
+                VALUES (?, ?, ?, 'snooze', ?, ?)
+                """, arguments: [fileID, kind.rawValue, isoDate, now.timeIntervalSince1970, until.timeIntervalSince1970])
+        }
+    }
+
+    /// Answers natural date queries like "what expires soon" and "bills due this month" from the same `dated_facts` table.
+    public func facts(forNaturalQuery query: String, now: Date = Date()) -> [DatedFact] {
+        let q = query.lowercased()
+        let wantsExpiry = q.contains("expire") || q.contains("expir") || q.contains("renew")
+        let wantsBills = q.contains("bill") || q.contains("due") || q.contains("invoice") || q.contains("payment")
+        guard wantsExpiry || wantsBills else { return [] }
+        let grouped = upcomingGrouped(now: now, limitPerGroup: 50)
+        let pool = grouped.overdue + grouped.next30Days + (q.contains("month") ? [] : grouped.later)
+        return pool.filter { fact in
+            if wantsExpiry && (fact.kind == .expires || fact.kind == .renews) { return true }
+            if wantsBills && fact.kind == .paymentDue { return true }
+            return false
         }
     }
 }

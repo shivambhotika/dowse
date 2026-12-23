@@ -263,6 +263,10 @@ public final class DowseAppState: ObservableObject {
         if count != searchableCount {
             searchableCount = count
             refreshInboxCount()
+            let db = database
+            Task.detached(priority: .utility) {
+                _ = DatedFactStore(database: db).refresh(limit: 50)
+            }
         }
         // A paused index explains why something new isn't found yet.
         statusText = DesignSystem.countString(searchableCount, singular: "file") + (pauseReason.map { " · indexing paused, \($0)" } ?? " · offline")

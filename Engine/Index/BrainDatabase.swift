@@ -203,6 +203,9 @@ public final class BrainDatabase: @unchecked Sendable {
         migrator.registerMigration("schema-v10-date-added") { db in
             try db.execute(sql: "ALTER TABLE files ADD COLUMN added_at REAL;")
         }
+        migrator.registerMigration("schema-v11-dated-fact-snoozes") { db in
+            try db.execute(sql: "ALTER TABLE dated_fact_dismissals ADD COLUMN snooze_until REAL;")
+        }
         try migrator.migrate(queue)
     }
 

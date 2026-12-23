@@ -268,7 +268,7 @@ struct UndoSheetContainer: View {
     }
 }
 
-/// First-run presentation: shown once, recorded in the settings table.
+/// First-run presentation: 5 real steps, resumable across quits, recorded in the settings table.
 struct FirstRunContainer: View {
     @ObservedObject var state: DowseAppState
     let onFinish: () -> Void
@@ -277,12 +277,17 @@ struct FirstRunContainer: View {
     @State private var step = 1
     @AppStorage("dowse.firstRunStep") private var savedStep = 1
     @State private var folders: [FirstRunFolder] = [
-        FirstRunFolder(name: "Downloads", path: "~/Downloads", fileCountText: "Will check access", estimateText: ""),
-        FirstRunFolder(name: "Desktop", path: "~/Desktop", fileCountText: "Will check access", estimateText: ""),
-        FirstRunFolder(name: "Documents", path: "~/Documents", fileCountText: "Will check access", estimateText: "")
+        FirstRunFolder(name: "Downloads", path: "~/Downloads", fileCountText: "Not checked yet", estimateText: ""),
+        FirstRunFolder(name: "Desktop", path: "~/Desktop", fileCountText: "Not checked yet", estimateText: ""),
+        FirstRunFolder(name: "Documents", path: "~/Documents", fileCountText: "Not checked yet", estimateText: "")
     ]
     @State private var semantic = AppleNaturalLanguageEmbeddingProvider.isNativeEmbeddingAvailable
     @State private var hotkeyConflict: String?
+    @State private var shortcutConfirmed = false
+    @State private var isCheckingAccess = false
+    @State private var tryQuery = ""
+    @State private var tryResults: [String] = []
+    @State private var exampleQueries: [String] = []
     @State private var setupError: String?
     @AppStorage("dowse.hotkey") private var shortcut = "optionSpace"
 
@@ -293,10 +298,26 @@ struct FirstRunContainer: View {
             semanticSearchEnabled: $semantic,
             hotkeyDisplay: shortcut == "optionSpace" ? "⌥Space" : "⌃⌥Space",
             hotkeyConflict: hotkeyConflict,
+            shortcutConfirmed: shortcutConfirmed,
+            isCheckingAccess: isCheckingAccess,
+            indexingProgressText: state.indexingProgressText,
+            tryQuery: $tryQuery,
+            tryResults: tryResults,
+            exampleQueries: exampleQueries,
             onAddFolder: pickFolder,
-            onStart: {
-                checkShortcut()
-                step = 3
+            onCheckAccess: checkAllFolders,
+            onOpenSystemSettings: { _ in
+                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
+                    NSWorkspace.shared.open(url)
+                }
+            },
+            onRetryFolder: checkSingleFolder,
+            onSkipFolder: { folder in
+                if let idx = folders.firstIndex(where: { $0.id == folder.id }) {
+                    folders[idx].accessStatus = .skipped
+                    folders[idx].isIncluded = false
+                    folders[idx].fileCountText = "Skipped"
+                }
             },
             onChangeHotkey: {
                 let alternative = shortcut == "optionSpace" ? "controlOptionSpace" : "optionSpace"
@@ -307,14 +328,35 @@ struct FirstRunContainer: View {
                 shortcut = alternative
                 hotkeyConflict = nil
             },
+            onConfirmShortcut: {
+                checkShortcut()
+                shortcutConfirmed = true
+            },
+            onRunTrySearch: runTrySearch,
             onFinish: finish,
             onCancel: onCancel,
+            phoneStepContent: AnyView(
+                PhonePairingView(controller: state.companionServer, compactForOnboarding: true, onDone: { step = 5 })
+            ),
             askRuntime: state.askTierLabel,
             semanticAvailable: AppleNaturalLanguageEmbeddingProvider.isNativeEmbeddingAvailable,
             setupError: setupError
         )
-        .onAppear { step = max(1, min(3, savedStep)) }
-        .onChange(of: step) { _, newValue in savedStep = newValue }
+        .onAppear {
+            let dbStep = (try? state.database.setting(forKey: "firstRunStep")).flatMap(Int.init)
+            step = max(1, min(5, dbStep ?? savedStep))
+            loadExampleQueries()
+            if step == 2 { checkAllFolders() }
+        }
+        .onChange(of: step) { _, newValue in
+            savedStep = newValue
+            try? state.database.setSetting(String(newValue), forKey: "firstRunStep")
+            if newValue == 3 { checkShortcut() }
+            if newValue == 5 {
+                startSelectedFolderIndexing()
+                loadExampleQueries()
+            }
+        }
     }
 
     private func pickFolder() {
@@ -334,6 +376,102 @@ struct FirstRunContainer: View {
         }
     }
 
+    private func checkAllFolders() {
+        isCheckingAccess = true
+        for idx in folders.indices where folders[idx].isIncluded {
+            folders[idx].accessStatus = .checking
+            folders[idx].fileCountText = "Checking…"
+        }
+        let snapshot: [(id: UUID, path: String)] = folders.filter(\.isIncluded).map { ($0.id, $0.path) }
+        Task.detached(priority: .userInitiated) {
+            var results: [(UUID, FirstRunFolder.AccessStatus, String)] = []
+            for item in snapshot {
+                let outcome = Self.probeFolderAccess(tildePath: item.path)
+                results.append((item.id, outcome.status, outcome.label))
+            }
+            await MainActor.run {
+                for (id, status, label) in results {
+                    if let idx = self.folders.firstIndex(where: { $0.id == id }) {
+                        self.folders[idx].accessStatus = status
+                        self.folders[idx].fileCountText = label
+                    }
+                }
+                self.isCheckingAccess = false
+            }
+        }
+    }
+
+    private func checkSingleFolder(_ folder: FirstRunFolder) {
+        if let idx = folders.firstIndex(where: { $0.id == folder.id }) {
+            folders[idx].accessStatus = .checking
+            folders[idx].fileCountText = "Checking…"
+        }
+        let path = folder.path
+        let id = folder.id
+        Task.detached(priority: .userInitiated) {
+            let outcome = Self.probeFolderAccess(tildePath: path)
+            await MainActor.run {
+                if let idx = self.folders.firstIndex(where: { $0.id == id }) {
+                    self.folders[idx].accessStatus = outcome.status
+                    self.folders[idx].fileCountText = outcome.label
+                }
+            }
+        }
+    }
+
+    nonisolated static func probeFolderAccess(tildePath: String) -> (status: FirstRunFolder.AccessStatus, label: String) {
+        let expanded = (tildePath as NSString).expandingTildeInPath
+        let url = URL(fileURLWithPath: expanded, isDirectory: true)
+        do {
+            let contents = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+            let count = contents.count
+            return (.accessible(fileCount: count), DesignSystem.countString(count, singular: "item"))
+        } catch {
+            return (.denied, "No access")
+        }
+    }
+
+    private func startSelectedFolderIndexing() {
+        for folder in folders where folder.isIncluded {
+            if case .accessible = folder.accessStatus {
+                let path = (folder.path as NSString).expandingTildeInPath
+                _ = try? state.bookmarkStore.addFolder(url: URL(fileURLWithPath: path, isDirectory: true))
+            }
+        }
+        state.reloadFolders()
+        state.rescanAllWatchedFolders()
+    }
+
+    private func loadExampleQueries() {
+        let db = state.database
+        Task.detached(priority: .utility) {
+            let names: [String] = (try? await db.queue.read { d in
+                try String.fetchAll(d, sql: "SELECT file_name FROM files WHERE is_deleted = 0 ORDER BY modified_at DESC LIMIT 8")
+            }) ?? []
+            var picks: [String] = []
+            for name in names {
+                if let kw = RuleSuggestionEngine.meaningfulKeyword(from: name), !picks.contains(kw) {
+                    picks.append(kw)
+                }
+                if picks.count >= 3 { break }
+            }
+            await MainActor.run { self.exampleQueries = picks }
+        }
+    }
+
+    private func runTrySearch() {
+        let q = tryQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else {
+            tryResults = []
+            return
+        }
+        let unified = state.unifiedSearch
+        Task {
+            let outcome = try? await unified.search(query: q, limit: 8)
+            tryResults = outcome?.hits.map(\.fileName) ?? []
+        }
+    }
+
     private func checkShortcut() {
         guard let manager = AppServices.hotkeyManager else { return }
         if manager.registeredHotkey == nil, !AppServices.registerShortcut(shortcut) {
@@ -349,12 +487,13 @@ struct FirstRunContainer: View {
 
     private func finish() {
         do {
-            for folder in folders where folder.isIncluded {
+            for folder in folders where folder.isIncluded && folder.accessStatus != .skipped && folder.accessStatus != .denied {
                 let path = (folder.path as NSString).expandingTildeInPath
                 _ = try state.bookmarkStore.addFolder(url: URL(fileURLWithPath: path, isDirectory: true))
             }
             try state.database.setSetting(semantic ? "1" : "0", forKey: "semanticSearchEnabled")
             try state.database.setSetting("1", forKey: "hasCompletedFirstRun")
+            try state.database.setSetting("1", forKey: "firstRunStep")
             state.reloadFolders()
             state.rescanAllWatchedFolders()
             onFinish()

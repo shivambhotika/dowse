@@ -176,6 +176,7 @@ private struct FoldersSettingsTab: View {
                     confirmResetSuggestions = true
                 }
                 Button("Run Setup Again") {
+                    try? state.database.setSetting("1", forKey: "firstRunStep")
                     UserDefaults.standard.set(1, forKey: "dowse.firstRunStep")
                     NotificationCenter.default.post(name: .dowseOpenFirstRun, object: nil)
                 }

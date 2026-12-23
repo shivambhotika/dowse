@@ -1485,6 +1485,7 @@ struct InboxView: View {
     @State private var moveEditor: DoChoreEditor?
     @State private var isMoving = false
     @State private var comingUp = DatedFactStore.GroupedFacts(overdue: [], next30Days: [], later: [])
+    @State private var previewedFact: DatedFact?
     @State private var showingPhonePairing = false
     @State private var suggestedRule: RuleSuggestion?
     @AppStorage("dowse.dismissedPhoneBanner") private var dismissedPhoneBanner = false
@@ -1737,6 +1738,29 @@ struct InboxView: View {
             .padding(16)
             .frame(width: 440, height: 480)
             .background(DesignSystem.canvas)
+            .onChange(of: state.companionServer.justConnectedDeviceName) { _, name in
+                if name != nil { showingPhonePairing = false }
+            }
+        }
+        .sheet(item: $previewedFact) { fact in
+            VStack(spacing: 0) {
+                SplitPreviewView(
+                    path: fact.path,
+                    fileName: fact.fileName,
+                    snippet: fact.sentence,
+                    pageNumber: fact.pageNumber,
+                    onOpen: { NSWorkspace.shared.open(URL(fileURLWithPath: fact.path)) },
+                    onReveal: { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: fact.path)]) }
+                )
+                Divider()
+                HStack {
+                    Text("\(fact.kind.label) · \(fact.displayDate)").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Done") { previewedFact = nil }.keyboardShortcut(.cancelAction)
+                }
+                .padding(12)
+            }
+            .frame(width: 580, height: 520)
         }
         .sheet(isPresented: Binding(get: { moveEditor != nil }, set: { if !$0 { moveEditor = nil } })) {
             DoEditorView(
@@ -1779,10 +1803,31 @@ struct InboxView: View {
                         }
                         Spacer()
                         Button("Open") {
-                            NSWorkspace.shared.open(URL(fileURLWithPath: fact.path))
+                            previewedFact = fact
                         }
                         .controlSize(.mini)
                         Menu {
+                            Menu("Remind Me Later") {
+                                Button("Tomorrow") {
+                                    let until = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+                                    DatedFactStore(database: state.database).snooze(fileID: fact.fileID, kind: fact.kind, isoDate: fact.isoDate, until: until)
+                                    loadComingUp()
+                                }
+                                Button("Next week") {
+                                    let until = Calendar.current.date(byAdding: .day, value: 7, to: Date()) ?? Date()
+                                    DatedFactStore(database: state.database).snooze(fileID: fact.fileID, kind: fact.kind, isoDate: fact.isoDate, until: until)
+                                    loadComingUp()
+                                }
+                                if let target = fact.parsedDate,
+                                   let weekBefore = Calendar.current.date(byAdding: .day, value: -7, to: target),
+                                   weekBefore > Date() {
+                                    Button("1 week before") {
+                                        DatedFactStore(database: state.database).snooze(fileID: fact.fileID, kind: fact.kind, isoDate: fact.isoDate, until: weekBefore)
+                                        loadComingUp()
+                                    }
+                                }
+                            }
+                            Divider()
                             Button("Not a Real Date") {
                                 DatedFactStore(database: state.database).dismiss(fileID: fact.fileID, kind: fact.kind, isoDate: fact.isoDate, reason: "not_real_date")
                                 loadComingUp()
@@ -1797,6 +1842,8 @@ struct InboxView: View {
                         .menuStyle(.borderlessButton)
                         .fixedSize()
                     }
+                    .contentShape(Rectangle())
+                    .onTapGesture { previewedFact = fact }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
                     .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))

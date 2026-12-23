@@ -133,7 +133,7 @@ enum FixtureCapture {
                     semanticSearchEnabled: .constant(true),
                     hotkeyDisplay: "⌥Space",
                     hotkeyConflict: nil,
-                    onAddFolder: {}, onStart: {}, onChangeHotkey: {}, onFinish: {}
+                    onAddFolder: {}, onCheckAccess: {}, onChangeHotkey: {}, onFinish: {}
                 ).frame(width: 520, height: 480),
                 size: NSSize(width: 520, height: 480),
                 named: "first-run-\(suffix)",
