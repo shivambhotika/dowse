@@ -23,6 +23,7 @@ struct LiveCleanupView: View {
     @State private var reviewingTrash = false
     @State private var showingUndo = false
     @State private var cleanupError: String?
+    @State private var expandedWhyIDs = Set<String>()
 
     private var tiles: [CleanupTile] {
         guard let findings else {
@@ -258,46 +259,88 @@ struct LiveCleanupView: View {
                 }
                 .listStyle(.inset)
             } else {
+                let protectedFolders = SafetySettingsStore.protectedFolders(database: state.database)
                 List(currentFiles, id: \.file.id) { item in
-                    HStack(spacing: 10) {
-                        Toggle("", isOn: Binding(
-                            get: { selectedPaths.contains(item.file.path) },
-                            set: { checked in
-                                if checked { selectedPaths.insert(item.file.path) }
-                                else { selectedPaths.remove(item.file.path) }
+                    let isProt = CleanupSafety.isProtected(path: item.file.path, protectedFolders: protectedFolders)
+                    let kindKey: String = {
+                        switch selectedTileID {
+                        case "installers": return "installer"
+                        case "screenshots": return "screenshot"
+                        case "near": return "near_duplicate"
+                        default: return "duplicate"
+                        }
+                    }()
+                    let exp = CleanupSafety.explain(
+                        fileName: item.file.fileName,
+                        kind: kindKey,
+                        hasOtherExactCopy: selectedTileID == "duplicates",
+                        isAppInstalled: selectedTileID == "installers",
+                        isProtected: isProt
+                    )
+                    let verdictColor: Color = exp.verdict == .safeToRemove ? .green : (exp.verdict == .lookFirst ? .orange : .secondary)
+                    let isExpanded = expandedWhyIDs.contains(item.file.id)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 10) {
+                            Toggle("", isOn: Binding(
+                                get: { selectedPaths.contains(item.file.path) },
+                                set: { checked in
+                                    if checked { selectedPaths.insert(item.file.path) }
+                                    else { selectedPaths.remove(item.file.path) }
+                                }
+                            ))
+                            .toggleStyle(.checkbox)
+                            .labelsHidden()
+                            .accessibilityLabel("Select \(item.file.fileName)")
+
+                            let visual = FileKindVisuals.iconAndTint(for: item.file.fileName)
+                            Image(systemName: visual.icon)
+                                .foregroundStyle(visual.tint)
+                                .frame(width: 20)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(item.file.fileName)
+                                        .font(.system(size: 13, weight: .medium))
+                                        .lineLimit(1)
+                                    Text(exp.verdict.rawValue)
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .foregroundStyle(verdictColor)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1)
+                                        .background(verdictColor.opacity(0.12), in: Capsule())
+                                }
+                                Text("\(item.detail) · \((item.file.path as NSString).deletingLastPathComponent.replacingOccurrences(of: NSHomeDirectory(), with: "~"))")
+                                    .font(DesignSystem.monoFont)
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
                             }
-                        ))
-                        .toggleStyle(.checkbox)
-                        .labelsHidden()
-                        .accessibilityLabel("Select \(item.file.fileName)")
-
-                        let visual = FileKindVisuals.iconAndTint(for: item.file.fileName)
-                        Image(systemName: visual.icon)
-                            .foregroundStyle(visual.tint)
-                            .frame(width: 20)
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.file.fileName)
-                                .font(.system(size: 13, weight: .medium))
-                                .lineLimit(1)
-                            Text("\(item.detail) · \((item.file.path as NSString).deletingLastPathComponent.replacingOccurrences(of: NSHomeDirectory(), with: "~"))")
-                                .font(DesignSystem.monoFont)
-                                .foregroundStyle(.tertiary)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                        Text(Self.formatBytes(item.file.byteSize))
-                            .font(DesignSystem.monoFont)
+                            Spacer()
+                            Button(isExpanded ? "Hide" : "Why?") {
+                                if isExpanded { expandedWhyIDs.remove(item.file.id) }
+                                else { expandedWhyIDs.insert(item.file.id) }
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
-                        Button {
-                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.file.path)])
-                        } label: {
-                            Image(systemName: "folder")
+                            Text(Self.formatBytes(item.file.byteSize))
+                                .font(DesignSystem.monoFont)
+                                .foregroundStyle(.secondary)
+                            Button {
+                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.file.path)])
+                            } label: {
+                                Image(systemName: "folder")
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .help("Reveal in Finder")
+                            .accessibilityLabel("Reveal \(item.file.fileName) in Finder")
                         }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
-                        .help("Reveal in Finder")
-                        .accessibilityLabel("Reveal \(item.file.fileName) in Finder")
+                        if isExpanded {
+                            Text(exp.reason)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, 56)
+                        }
                     }
                     .padding(.vertical, 4)
                 }
@@ -313,11 +356,23 @@ struct LiveCleanupView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 if !currentFiles.isEmpty && selectedTileID != "near" {
-                    Button(selectedPaths.count == currentFiles.count ? "Deselect All" : "Select All") {
-                        if selectedPaths.count == currentFiles.count {
+                    let protectedFolders = SafetySettingsStore.protectedFolders(database: state.database)
+                    let selectable = currentFiles.filter { item in
+                        let isProt = CleanupSafety.isProtected(path: item.file.path, protectedFolders: protectedFolders)
+                        let exp = CleanupSafety.explain(
+                            fileName: item.file.fileName,
+                            kind: selectedTileID == "installers" ? "installer" : (selectedTileID == "screenshots" ? "screenshot" : "duplicate"),
+                            hasOtherExactCopy: selectedTileID == "duplicates",
+                            isAppInstalled: selectedTileID == "installers",
+                            isProtected: isProt
+                        )
+                        return exp.verdict != .keep
+                    }
+                    Button(selectedPaths.count == selectable.count && !selectable.isEmpty ? "Deselect All" : "Select All") {
+                        if selectedPaths.count == selectable.count && !selectable.isEmpty {
                             selectedPaths.removeAll()
                         } else {
-                            selectedPaths = Set(currentFiles.map(\.file.path))
+                            selectedPaths = Set(selectable.map(\.file.path))
                         }
                     }
                 }

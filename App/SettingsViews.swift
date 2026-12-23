@@ -60,6 +60,10 @@ struct DowseSettingsView: View {
 
 private struct FoldersSettingsTab: View {
     @ObservedObject var state: DowseAppState
+    @State private var protectedFolders: [String] = []
+    @State private var cooldownDays: Int = 3
+    @State private var diagnosticsCopied = false
+    @AppStorage("dowse.firstRunCompleted") private var firstRunCompleted = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -120,9 +124,86 @@ private struct FoldersSettingsTab: View {
                     .font(DesignSystem.monoFont)
                     .foregroundStyle(.secondary)
             }
+
+            Divider()
+
+            HStack {
+                Text("Protected Folders")
+                    .font(DesignSystem.sectionLabelFont)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Picker("Wait before suggesting new files", selection: $cooldownDays) {
+                    Text("Off").tag(0)
+                    Text("1 day").tag(1)
+                    Text("3 days").tag(3)
+                    Text("7 days").tag(7)
+                }
+                .frame(width: 240)
+                .onChange(of: cooldownDays) { _, days in
+                    SafetySettingsStore.setCooldownDays(days, database: state.database)
+                }
+                Button("Add Protected Folder…") {
+                    let panel = NSOpenPanel()
+                    panel.canChooseFiles = false
+                    panel.canChooseDirectories = true
+                    panel.prompt = "Protect"
+                    if panel.runModal() == .OK, let url = panel.url {
+                        protectedFolders = Array(Set(protectedFolders + [url.path])).sorted()
+                        SafetySettingsStore.setProtectedFolders(protectedFolders, database: state.database)
+                    }
+                }
+            }
+            if !protectedFolders.isEmpty {
+                ForEach(protectedFolders, id: \.self) { path in
+                    HStack {
+                        Image(systemName: "lock.shield")
+                            .foregroundStyle(.secondary)
+                        Text(path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                            .font(DesignSystem.monoFont)
+                            .lineLimit(1)
+                        Spacer()
+                        Button("Remove") {
+                            protectedFolders.removeAll { $0 == path }
+                            SafetySettingsStore.setProtectedFolders(protectedFolders, database: state.database)
+                        }
+                        .foregroundStyle(.red)
+                    }
+                }
+            }
+
+            HStack(spacing: 10) {
+                Button("Reset Suggestions") {
+                    SafetySettingsStore.resetSuggestions(database: state.database)
+                    state.showToast("Suggestions reset.")
+                }
+                Button("Run Setup Again") {
+                    firstRunCompleted = false
+                    UserDefaults.standard.set(1, forKey: "dowse.firstRunStep")
+                    state.showToast("Setup will open on next launch.")
+                }
+                Button(diagnosticsCopied ? "Copied Diagnostics" : "Copy Diagnostics") {
+                    let report = """
+                    Dowse Diagnostics
+                    macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)
+                    Indexed files: \(state.searchableCount)
+                    Watched folders: \(state.storedFolders.count)
+                    Protected folders: \(protectedFolders.count)
+                    Suggestion wait days: \(cooldownDays)
+                    """
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(report, forType: .string)
+                    diagnosticsCopied = true
+                }
+                Spacer()
+            }
+            .controlSize(.small)
         }
         .padding(20)
         .background(DesignSystem.canvas)
+        .onAppear {
+            protectedFolders = SafetySettingsStore.protectedFolders(database: state.database)
+            cooldownDays = SafetySettingsStore.cooldownDays(database: state.database)
+        }
     }
 }
 
