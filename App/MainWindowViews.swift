@@ -822,6 +822,7 @@ struct InboxView: View {
     @State private var skippedIDs: Set<String> = []
     @State private var moveEditor: DoChoreEditor?
     @State private var isMoving = false
+    @AppStorage("dowse.dismissedPhoneBanner") private var dismissedPhoneBanner = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -889,6 +890,29 @@ struct InboxView: View {
                         .controlSize(.small)
                     }
                 }
+            }
+
+            if !dismissedPhoneBanner && state.companionServer.devices.isEmpty {
+                HStack(spacing: 12) {
+                    Image(systemName: "iphone")
+                        .font(.system(size: 16))
+                        .foregroundStyle(DesignSystem.accentText)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Use Dowse on your phone")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text("Open Settings > Phone to connect over encrypted local HTTPS.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Not Now") { dismissedPhoneBanner = true }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(10)
+                .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DesignSystem.hairline))
             }
 
             VStack(alignment: .leading, spacing: 8) {

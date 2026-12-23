@@ -270,10 +270,11 @@ struct FirstRunContainer: View {
     let onFinish: () -> Void
 
     @State private var step = 1
+    @AppStorage("dowse.firstRunStep") private var savedStep = 1
     @State private var folders: [FirstRunFolder] = [
-        FirstRunFolder(name: "Downloads", path: "~/Downloads", fileCountText: "Recommended", estimateText: "Ready"),
-        FirstRunFolder(name: "Desktop", path: "~/Desktop", fileCountText: "Recommended", estimateText: "Ready"),
-        FirstRunFolder(name: "Documents", path: "~/Documents", fileCountText: "Recommended", estimateText: "Ready")
+        FirstRunFolder(name: "Downloads", path: "~/Downloads", fileCountText: "Will check access", estimateText: ""),
+        FirstRunFolder(name: "Desktop", path: "~/Desktop", fileCountText: "Will check access", estimateText: ""),
+        FirstRunFolder(name: "Documents", path: "~/Documents", fileCountText: "Will check access", estimateText: "")
     ]
     @State private var semantic = AppleNaturalLanguageEmbeddingProvider.isNativeEmbeddingAvailable
     @State private var hotkeyConflict: String?
@@ -306,6 +307,8 @@ struct FirstRunContainer: View {
             semanticAvailable: AppleNaturalLanguageEmbeddingProvider.isNativeEmbeddingAvailable,
             setupError: setupError
         )
+        .onAppear { step = max(1, min(3, savedStep)) }
+        .onChange(of: step) { _, newValue in savedStep = newValue }
     }
 
     private func pickFolder() {
