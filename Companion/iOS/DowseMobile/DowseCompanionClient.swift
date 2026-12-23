@@ -446,6 +446,54 @@ final class DowseCompanionClient: ObservableObject {
         return try JSONDecoder().decode(EssentialsResponse.self, from: data).files
     }
 
+    struct RemoteCollection: Codable, Identifiable, Equatable {
+        let id: String
+        let name: String
+        let fileCount: Int
+    }
+
+    struct RemoteCollectionItem: Codable, Identifiable, Equatable {
+        var id: String { fileID }
+        let fileID: String
+        let fileName: String?
+        let path: String?
+        let isAvailable: Bool
+    }
+
+    struct RemoteComingUpItem: Codable, Identifiable, Equatable {
+        let id: String
+        let fileID: String
+        let fileName: String
+        let kind: String
+        let isoDate: String
+        let pageNumber: Int?
+    }
+
+    func fetchCollections() async throws -> [RemoteCollection] {
+        struct Resp: Codable { let collections: [RemoteCollection] }
+        let data = try await performAuthed(path: "/api/collections")
+        return (try? JSONDecoder().decode(Resp.self, from: data).collections) ?? []
+    }
+
+    func fetchCollectionItems(id: String) async throws -> [RemoteCollectionItem] {
+        struct Resp: Codable { let items: [RemoteCollectionItem] }
+        let data = try await performAuthed(path: "/api/collections/items", queryItems: [URLQueryItem(name: "id", value: id)])
+        return (try? JSONDecoder().decode(Resp.self, from: data).items) ?? []
+    }
+
+    func fetchComingUp() async throws -> [RemoteComingUpItem] {
+        let data = try await performAuthed(path: "/api/proactive")
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let groups = obj["radar"] as? [[String: Any]] else { return [] }
+        return groups.prefix(3).compactMap { row in
+            guard let fid = row["fileID"] as? String,
+                  let name = row["fileName"] as? String else { return nil }
+            let kind = (row["category"] as? String) ?? "Date"
+            let date = (row["printedDate"] as? String) ?? ""
+            return RemoteComingUpItem(id: fid, fileID: fid, fileName: name, kind: kind, isoDate: date, pageNumber: nil)
+        }
+    }
+
     func recent(kind: String = "all") async throws -> [RecentFile] {
         let data = try await performAuthed(path: "/api/recent", queryItems: [
             URLQueryItem(name: "kind", value: kind),
