@@ -74,7 +74,7 @@ private struct FoldersSettingsTab: View {
                 Spacer()
                 Button("Rescan All") { state.rescanAllWatchedFolders() }
                 Button("Add Folder…") { state.promptAddWatchedFolder() }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(DesignSystem.PrimaryButtonStyle())
             }
 
             if state.storedFolders.isEmpty {
@@ -154,7 +154,7 @@ private struct MCPSettingsTab: View {
                             statusText = "Failed: \(error.localizedDescription)"
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(DesignSystem.PrimaryButtonStyle())
                 }
                 Button("Copy JSON") {
                     NSPasteboard.general.clearContents()

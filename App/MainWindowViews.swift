@@ -822,6 +822,7 @@ struct InboxView: View {
     @State private var skippedIDs: Set<String> = []
     @State private var moveEditor: DoChoreEditor?
     @State private var isMoving = false
+    @State private var comingUp = DatedFactStore.GroupedFacts(overdue: [], next30Days: [], later: [])
     @AppStorage("dowse.dismissedPhoneBanner") private var dismissedPhoneBanner = false
 
     var body: some View {
@@ -893,26 +894,18 @@ struct InboxView: View {
             }
 
             if !dismissedPhoneBanner && state.companionServer.devices.isEmpty {
-                HStack(spacing: 12) {
-                    Image(systemName: "iphone")
-                        .font(.system(size: 16))
-                        .foregroundStyle(DesignSystem.accentText)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Use Dowse on your phone")
-                            .font(.system(size: 12.5, weight: .semibold))
-                        Text("Open Settings > Phone to connect over encrypted local HTTPS.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("Not Now") { dismissedPhoneBanner = true }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                phoneBanner
+            }
+
+            if !comingUp.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Coming Up")
+                        .font(DesignSystem.sectionLabelFont)
+                        .foregroundStyle(.tertiary)
+                    comingUpGroup("Overdue", items: comingUp.overdue, tint: .red)
+                    comingUpGroup("Next 30 days", items: comingUp.next30Days, tint: DesignSystem.accentText)
+                    comingUpGroup("Later", items: comingUp.later, tint: .secondary)
                 }
-                .padding(10)
-                .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DesignSystem.hairline))
             }
 
             VStack(alignment: .leading, spacing: 8) {
@@ -1020,8 +1013,12 @@ struct InboxView: View {
         .onAppear {
             skippedIDs = ProactiveEngine.skippedTriageIDs(database: state.database)
             loadSuggestions()
+            loadComingUp()
         }
-        .onChange(of: state.searchableCount) { _, _ in loadSuggestions() }
+        .onChange(of: state.searchableCount) { _, _ in
+            loadSuggestions()
+            loadComingUp()
+        }
         .sheet(isPresented: Binding(get: { moveEditor != nil }, set: { if !$0 { moveEditor = nil } })) {
             DoEditorView(
                 editor: $moveEditor,
@@ -1040,6 +1037,94 @@ struct InboxView: View {
     private func persistSkipped() {
         ProactiveEngine.saveSkippedTriageIDs(skippedIDs, database: state.database)
         state.refreshInboxCount()
+    }
+
+    @ViewBuilder
+    private func comingUpGroup(_ title: String, items: [DatedFact], tint: Color) -> some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(tint)
+                ForEach(items) { fact in
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(fact.fileName)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            let pageText = fact.pageNumber.map { " · Page \($0)" } ?? ""
+                            Text("\(fact.kind.label) \(fact.displayDate)\(pageText)")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Open") {
+                            NSWorkspace.shared.open(URL(fileURLWithPath: fact.path))
+                        }
+                        .controlSize(.mini)
+                        Menu {
+                            Button("Not a Real Date") {
+                                DatedFactStore(database: state.database).dismiss(fileID: fact.fileID, kind: fact.kind, isoDate: fact.isoDate, reason: "not_real_date")
+                                loadComingUp()
+                            }
+                            Button("Hide This Document") {
+                                DatedFactStore(database: state.database).dismiss(fileID: fact.fileID, kind: fact.kind, isoDate: fact.isoDate, reason: "hide_document")
+                                loadComingUp()
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DesignSystem.hairline))
+                }
+            }
+        }
+    }
+
+    private var phoneBanner: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "iphone")
+                .font(.system(size: 16))
+                .foregroundStyle(DesignSystem.accentText)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Use Dowse on your phone")
+                    .font(.system(size: 12.5, weight: .semibold))
+                Text(state.companionServer.tailscaleIP.isEmpty
+                     ? "Search your Mac from anywhere at home."
+                     : "Search your Mac from anywhere.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Connect") {
+                state.companionServer.startPairing()
+            }
+            .buttonStyle(DesignSystem.PrimaryButtonStyle())
+            .controlSize(.small)
+            Button("Not Now") { dismissedPhoneBanner = true }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+        }
+        .padding(10)
+        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DesignSystem.hairline))
+    }
+
+    private func loadComingUp() {
+        let db = state.database
+        Task.detached(priority: .utility) {
+            let grouped = DatedFactStore(database: db).upcomingGrouped()
+            await MainActor.run {
+                self.comingUp = grouped
+            }
+        }
     }
 
     private func loadSuggestions() {

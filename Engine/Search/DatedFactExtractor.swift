@@ -279,6 +279,12 @@ public struct DatedFactStore: Sendable {
         public let next30Days: [DatedFact]
         public let later: [DatedFact]
 
+        public init(overdue: [DatedFact], next30Days: [DatedFact], later: [DatedFact]) {
+            self.overdue = overdue
+            self.next30Days = next30Days
+            self.later = later
+        }
+
         public var isEmpty: Bool { overdue.isEmpty && next30Days.isEmpty && later.isEmpty }
     }
 
