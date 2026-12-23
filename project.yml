@@ -46,6 +46,8 @@ targets:
         product: Models
       - package: Dowse
         product: Actions
+      - package: Dowse
+        product: CompanionCore
     info:
       path: Xcode/Info.plist
       properties:

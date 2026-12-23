@@ -1,0 +1,875 @@
+import Foundation
+import Network
+import Security
+import CryptoKit
+import GRDB
+import Engine
+import CompanionCore
+
+/// Dowse Companion Server (`dowse-server`).
+/// - Serves pinned **HTTPS** to native iOS & Android companion apps.
+/// - Advertises `_dowse._tcp` via Bonjour using only the opaque `serverID`.
+/// - Uses `CompanionCore` for single-use expiring pairing, hashed `0600` device sessions,
+///   incremental HTTP parsing, safe headers, and LAN/Tailscale address selection.
+final class CompanionServer: @unchecked Sendable {
+    private let database: BrainDatabase
+    private let unifiedSearch: UnifiedSearch
+    private let askEngine: AskEngine
+    private let port: UInt16
+    private let supportDir: URL
+    private let serverID: String
+    private let tlsIdentity: TLSIdentity
+    private let pairingManager: PairingManager
+    private let sessionStore: SessionStore
+    private let managed: Bool
+    private let queue = DispatchQueue(label: "com.dowsemac.dowse.server", attributes: .concurrent)
+    private let stdoutLock = NSLock()
+    private var listener: NWListener?
+    private var pathMonitor: NWPathMonitor?
+    private var allowWifiBrowser = false
+
+    init(
+        database: BrainDatabase,
+        supportDir: URL,
+        port: UInt16,
+        tlsIdentity: TLSIdentity,
+        managed: Bool
+    ) {
+        self.database = database
+        self.supportDir = supportDir
+        self.port = port
+        self.tlsIdentity = tlsIdentity
+        self.managed = managed
+        self.serverID = Self.loadOrCreateServerID(in: supportDir)
+        self.pairingManager = PairingManager()
+        self.sessionStore = SessionStore(fileURL: supportDir.appendingPathComponent("sessions.json"))
+        self.unifiedSearch = UnifiedSearch(database: database, embeddings: AppleNaturalLanguageEmbeddingProvider())
+        self.askEngine = AskEngine(answerer: NativeAnswerGenerator())
+    }
+
+    func start() throws {
+        let tlsOptions = NWProtocolTLS.Options()
+        guard let secIdentity = sec_identity_create(tlsIdentity.identity) else {
+            throw NSError(domain: "DowseTLS", code: -3, userInfo: [NSLocalizedDescriptionKey: "Could not create sec_identity_t"])
+        }
+        sec_protocol_options_set_local_identity(tlsOptions.securityProtocolOptions, secIdentity)
+
+        let tcpOptions = NWProtocolTCP.Options()
+        let params = NWParameters(tls: tlsOptions, tcp: tcpOptions)
+        params.allowLocalEndpointReuse = true
+
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
+            throw NSError(domain: "DowseServer", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid port \(port)"])
+        }
+        let listener = try NWListener(using: params, on: nwPort)
+        // Advertise _dowse._tcp with only the opaque serverID (no Mac name or file count).
+        listener.service = NWListener.Service(name: serverID, type: "_dowse._tcp")
+        self.listener = listener
+
+        listener.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            switch state {
+            case .ready:
+                let picked = Self.detectAddresses()
+                let urls = picked.ordered.map { "https://\($0):\(self.port)" }
+                var info: [String: Any] = [
+                    "event": "ready",
+                    "status": "ready",
+                    "serverID": self.serverID,
+                    "port": self.port,
+                    "lanIP": picked.lan ?? "",
+                    "tailscaleIP": picked.tailscale ?? "",
+                    "addresses": urls,
+                    "url": urls.first ?? "https://127.0.0.1:\(self.port)",
+                    "fingerprint": self.tlsIdentity.fingerprintSHA256,
+                    "fingerprintShort": PairingLink.shortFingerprint(self.tlsIdentity.fingerprintSHA256),
+                    "tls": true
+                ]
+                if !self.managed {
+                    let session = self.pairingManager.startPairing()
+                    info["pairingCode"] = session.formattedCode
+                    info["pairingExpiresAt"] = session.expiresAt
+                    if let link = self.buildPairingLink(secret: session.secret, addresses: urls) {
+                        info["pairingURL"] = link
+                    }
+                }
+                self.emitJSON(info)
+                self.startNetworkMonitor()
+                Task.detached(priority: .utility) {
+                    _ = self.unifiedSearch.entityIndexer.backfillMissing(limit: 25_000)
+                    _ = self.unifiedSearch.entityIndexer.backfillFromChunks(limit: 4_000)
+                    _ = self.unifiedSearch.entityIndexer.refreshICloudCache(limit: 25_000)
+                }
+            case .failed(let error):
+                self.emitJSON(["event": "error", "error": "\(error)"])
+                fputs("dowse-server failed: \(error)\n", stderr)
+                exit(1)
+            default:
+                break
+            }
+        }
+
+        listener.newConnectionHandler = { [weak self] connection in
+            self?.handleConnection(connection)
+        }
+        listener.start(queue: queue)
+
+        if managed {
+            startStdinControlLoop()
+        }
+    }
+
+    private func startNetworkMonitor() {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] _ in
+            guard let self else { return }
+            let picked = Self.detectAddresses()
+            let urls = picked.ordered.map { "https://\($0):\(self.port)" }
+            self.emitJSON([
+                "event": "addresses_updated",
+                "lanIP": picked.lan ?? "",
+                "tailscaleIP": picked.tailscale ?? "",
+                "addresses": urls,
+                "url": urls.first ?? ""
+            ])
+        }
+        monitor.start(queue: queue)
+        pathMonitor = monitor
+    }
+
+    private func startStdinControlLoop() {
+        Task.detached { [weak self] in
+            var buffer = Data()
+            let stdin = FileHandle.standardInput
+            while let self {
+                let chunk = stdin.availableData
+                if chunk.isEmpty {
+                    // Parent app closed stdin — exit cleanly so we cannot outlive Dowse.
+                    exit(0)
+                }
+                buffer.append(chunk)
+                while let nl = buffer.firstIndex(of: 0x0A) {
+                    let lineData = buffer[..<nl]
+                    buffer.removeSubrange(...nl)
+                    guard !lineData.isEmpty else { continue }
+                    self.handleControlCommand(lineData)
+                }
+            }
+        }
+    }
+
+    private func handleControlCommand(_ data: Data) {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let cmd = obj["cmd"] as? String else {
+            emitJSON(["event": "error", "error": "Invalid control JSON"])
+            return
+        }
+        switch cmd {
+        case "start_pairing":
+            let session = pairingManager.startPairing()
+            let urls = Self.detectAddresses().ordered.map { "https://\($0):\(port)" }
+            let link = buildPairingLink(secret: session.secret, addresses: urls) ?? ""
+            emitJSON([
+                "event": "pairing_started",
+                "code": session.code,
+                "formattedCode": session.formattedCode,
+                "expiresAt": session.expiresAt,
+                "pairingURL": link,
+                "addresses": urls,
+                "fingerprint": tlsIdentity.fingerprintSHA256,
+                "fingerprintShort": PairingLink.shortFingerprint(tlsIdentity.fingerprintSHA256)
+            ])
+        case "cancel_pairing":
+            pairingManager.cancelPairing()
+            emitJSON(["event": "pairing_cancelled"])
+        case "list_devices":
+            emitJSON(["event": "devices", "devices": serializedDevices()])
+        case "remove_device":
+            if let id = obj["id"] as? String {
+                let removed = sessionStore.removeDevice(id: id)
+                emitJSON(["event": "device_removed", "id": id, "removed": removed, "devices": serializedDevices()])
+            }
+        case "rename_device":
+            if let id = obj["id"] as? String, let name = obj["name"] as? String {
+                let renamed = sessionStore.renameDevice(id: id, newName: name)
+                emitJSON(["event": "device_renamed", "id": id, "renamed": renamed, "devices": serializedDevices()])
+            }
+        case "set_wifi_browser":
+            allowWifiBrowser = (obj["enabled"] as? Bool) ?? false
+            emitJSON(["event": "wifi_browser_updated", "enabled": allowWifiBrowser])
+        case "status":
+            let picked = Self.detectAddresses()
+            emitJSON([
+                "event": "status",
+                "serverID": serverID,
+                "port": port,
+                "lanIP": picked.lan ?? "",
+                "tailscaleIP": picked.tailscale ?? "",
+                "addresses": picked.ordered.map { "https://\($0):\(port)" },
+                "fingerprint": tlsIdentity.fingerprintSHA256,
+                "fingerprintShort": PairingLink.shortFingerprint(tlsIdentity.fingerprintSHA256),
+                "devices": serializedDevices(),
+                "pairingActive": pairingManager.currentSession() != nil
+            ])
+        default:
+            emitJSON(["event": "error", "error": "Unknown command: \(cmd)"])
+        }
+    }
+
+    private func serializedDevices() -> [[String: Any]] {
+        sessionStore.listDevices().map { d in
+            [
+                "id": d.deviceID,
+                "name": d.deviceName,
+                "type": d.deviceType,
+                "createdAt": d.createdAt,
+                "lastSeenAt": d.lastSeenAt,
+                "expiresAt": d.expiresAt
+            ]
+        }
+    }
+
+    private func buildPairingLink(secret: String, addresses: [String]) -> String? {
+        guard !addresses.isEmpty else { return nil }
+        return PairingLink(
+            serverID: serverID,
+            macName: Host.current().localizedName ?? "Mac",
+            addresses: addresses,
+            secret: secret,
+            fingerprint: tlsIdentity.fingerprintSHA256
+        ).toURLString()
+    }
+
+    // MARK: - Incremental HTTP Connection Handling (15s timeout)
+
+    private func handleConnection(_ connection: NWConnection) {
+        connection.start(queue: queue)
+        let parserBox = ParserBox()
+        let doneBox = DoneBox()
+
+        queue.asyncAfter(deadline: .now() + 15) {
+            guard !doneBox.isDone else { return }
+            doneBox.markDone()
+            self.sendJSON(connection, status: "408 Request Timeout", object: ["error": "Request timed out"])
+        }
+
+        @Sendable func receiveNext() {
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
+                guard let self, !doneBox.isDone else { return }
+                if let error {
+                    doneBox.markDone()
+                    fputs("receive error: \(error)\n", stderr)
+                    connection.cancel()
+                    return
+                }
+                if let data, !data.isEmpty {
+                    let state = parserBox.append(data)
+                    switch state {
+                    case .incomplete:
+                        if isComplete {
+                            doneBox.markDone()
+                            self.sendJSON(connection, status: "400 Bad Request", object: ["error": "Incomplete HTTP request"])
+                        } else {
+                            receiveNext()
+                        }
+                    case .error(let status, let message):
+                        doneBox.markDone()
+                        let reason: String
+                        switch status {
+                        case 413: reason = "413 Payload Too Large"
+                        case 431: reason = "431 Request Header Fields Too Large"
+                        default: reason = "400 Bad Request"
+                        }
+                        self.sendJSON(connection, status: reason, object: ["error": message])
+                    case .complete(let request):
+                        doneBox.markDone()
+                        Task {
+                            await self.route(request, connection: connection)
+                        }
+                    }
+                } else if isComplete {
+                    doneBox.markDone()
+                    connection.cancel()
+                }
+            }
+        }
+        receiveNext()
+    }
+
+    private final class ParserBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var parser = HTTPRequestParser()
+        func append(_ data: Data) -> HTTPRequestParser.ParseState {
+            lock.lock()
+            defer { lock.unlock() }
+            return parser.append(data)
+        }
+    }
+
+    private final class DoneBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+        var isDone: Bool {
+            lock.lock(); defer { lock.unlock() }; return done
+        }
+        func markDone() {
+            lock.lock(); done = true; lock.unlock()
+        }
+    }
+
+    // MARK: - HTTP Routing
+
+    private func route(_ req: HTTPRequestParser.Request, connection: NWConnection) async {
+        let allowedIPs = Self.detectAddresses().ordered
+        guard AddressPicker.isAllowedHost(req.headers["host"], port: port, allowedIPs: allowedIPs) else {
+            sendJSON(connection, status: "403 Forbidden", object: ["error": "Disallowed Host header"])
+            return
+        }
+
+        let urlComps = URLComponents(string: "https://localhost" + req.target)
+        let path = urlComps?.path ?? req.target
+        let queryItems = urlComps?.queryItems ?? []
+
+        if req.method == "OPTIONS" {
+            send(connection, status: "204 No Content", contentType: "text/plain", body: Data())
+            return
+        }
+
+        if req.method == "GET" && path == "/api/health" {
+            let bearer = extractBearer(from: req.headers)
+            let isAuthed = bearer.map { sessionStore.validateAndRenew(token: $0) != nil } ?? false
+            if isAuthed {
+                let fileCount = (try? await database.queue.read { db in
+                    try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM files WHERE is_deleted = 0") ?? 0
+                }) ?? 0
+                let picked = Self.detectAddresses()
+                sendJSON(connection, object: [
+                    "ok": true,
+                    "service": "dowse-server",
+                    "version": "2.0.0",
+                    "serverID": serverID,
+                    "host": Host.current().localizedName ?? "Mac",
+                    "files": fileCount,
+                    "semanticBackend": unifiedSearch.embeddingProvider.activeBackendLabel,
+                    "lanIP": picked.lan ?? NSNull(),
+                    "tailscaleIP": picked.tailscale ?? NSNull(),
+                    "fingerprintShort": PairingLink.shortFingerprint(tlsIdentity.fingerprintSHA256)
+                ])
+            } else {
+                sendJSON(connection, object: [
+                    "ok": true,
+                    "service": "dowse-server",
+                    "version": "2.0.0",
+                    "serverID": serverID
+                ])
+            }
+            return
+        }
+
+        if req.method == "POST" && path == "/api/pair" {
+            guard let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any] else {
+                sendJSON(connection, status: "400 Bad Request", object: ["error": "invalid_json", "message": "Invalid JSON body."])
+                return
+            }
+            let code = obj["code"] as? String
+            let secret = obj["secret"] as? String
+            switch pairingManager.verify(code: code, secret: secret) {
+            case .failure(let err):
+                let status = err == .tooManyAttempts ? "429 Too Many Requests" : "401 Unauthorized"
+                let codeKey: String
+                switch err {
+                case .wrongCode: codeKey = "wrong_code"
+                case .expired: codeKey = "expired"
+                case .tooManyAttempts: codeKey = "too_many_attempts"
+                case .pairingClosed: codeKey = "pairing_closed"
+                }
+                if err == .tooManyAttempts {
+                    emitJSON(["event": "pairing_locked_out"])
+                }
+                sendJSON(connection, status: status, object: ["error": codeKey, "message": err.message])
+                return
+            case .success:
+                let deviceName = (obj["deviceName"] as? String) ?? "Phone"
+                let deviceType = (obj["deviceType"] as? String) ?? "phone"
+                let issued = sessionStore.issueToken(deviceName: deviceName, deviceType: deviceType)
+                emitJSON([
+                    "event": "device_paired",
+                    "device": [
+                        "id": issued.device.deviceID,
+                        "name": issued.device.deviceName,
+                        "type": issued.device.deviceType,
+                        "createdAt": issued.device.createdAt,
+                        "lastSeenAt": issued.device.lastSeenAt,
+                        "expiresAt": issued.device.expiresAt
+                    ],
+                    "devices": serializedDevices()
+                ])
+                sendJSON(connection, object: [
+                    "token": issued.token,
+                    "deviceID": issued.device.deviceID,
+                    "deviceName": issued.device.deviceName,
+                    "serverID": serverID,
+                    "host": Host.current().localizedName ?? "Mac",
+                    "expiresAt": issued.device.expiresAt,
+                    "fingerprint": tlsIdentity.fingerprintSHA256
+                ])
+                return
+            }
+        }
+
+        // One-file 60-second ticket allows direct browser preview/download links without putting tokens in URLs.
+        if req.method == "GET" && path == "/api/file",
+           let fileID = queryItems.first(where: { $0.name == "id" })?.value,
+           let ticket = queryItems.first(where: { $0.name == "ticket" })?.value,
+           sessionStore.consumeFileTicket(ticket, fileID: fileID) {
+            await serveFile(fileID: fileID, req: req, queryItems: queryItems, connection: connection)
+            return
+        }
+
+        guard let bearer = extractBearer(from: req.headers),
+              let _ = sessionStore.validateAndRenew(token: bearer) else {
+            sendJSON(connection, status: "401 Unauthorized", object: ["error": "pairing_required", "message": "Pair with your Mac again."])
+            return
+        }
+
+        switch (req.method, path) {
+        case ("GET", "/api/devices"):
+            sendJSON(connection, object: ["devices": serializedDevices()])
+
+        case ("POST", "/api/devices/remove"):
+            guard let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any],
+                  let id = obj["id"] as? String else {
+                sendJSON(connection, status: "400 Bad Request", object: ["error": "id is required"])
+                return
+            }
+            let removed = sessionStore.removeDevice(id: id)
+            emitJSON(["event": "device_removed", "id": id, "removed": removed, "devices": serializedDevices()])
+            sendJSON(connection, object: ["ok": removed])
+
+        case ("POST", "/api/ticket"):
+            guard let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any],
+                  let fileID = obj["fileID"] as? String else {
+                sendJSON(connection, status: "400 Bad Request", object: ["error": "fileID is required"])
+                return
+            }
+            let ticket = sessionStore.issueFileTicket(fileID: fileID)
+            sendJSON(connection, object: ["ticket": ticket.ticket, "expiresAt": ticket.expiresAt])
+
+        case ("POST", "/api/capture"):
+            guard let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any] else {
+                sendJSON(connection, status: "400 Bad Request", object: ["error": "Invalid JSON"])
+                return
+            }
+            let rawTitle = ((obj["title"] as? String) ?? "Web Clip").trimmingCharacters(in: .whitespacesAndNewlines)
+            let urlStr = (obj["url"] as? String) ?? ""
+            let noteText = (obj["text"] as? String) ?? ""
+            let captureID = ((obj["id"] as? String) ?? UUID().uuidString).filter { $0.isLetter || $0.isNumber || $0 == "-" }
+            let safeStem = rawTitle
+                .replacingOccurrences(of: "/", with: "-")
+                .replacingOccurrences(of: ":", with: "-")
+                .replacingOccurrences(of: "..", with: "")
+                .prefix(60)
+            let fileName = "\(safeStem.isEmpty ? "Clip" : String(safeStem))-\(captureID.prefix(8)).md"
+            let inboxDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Documents/Dowse Inbox", isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: inboxDir, withIntermediateDirectories: true)
+                let fileURL = inboxDir.appendingPathComponent(fileName)
+                if !FileManager.default.fileExists(atPath: fileURL.path) {
+                    let markdown = """
+                    # \(rawTitle)
+
+                    \(urlStr.isEmpty ? "" : "Source: \(urlStr)\n")Captured: \(ISO8601DateFormatter().string(from: Date()))
+
+                    \(noteText)
+                    """
+                    try Data(markdown.utf8).write(to: fileURL, options: .atomic)
+                }
+                let coordinator = IndexingCoordinator(
+                    database: database,
+                    identityStore: FileIdentityStore(database: database),
+                    throttleProbe: ThrottleProbe.system(),
+                    exclusions: ExclusionRules(directoryNames: [])
+                )
+                _ = try? coordinator.indexSingleFile(at: fileURL)
+                sendJSON(connection, object: ["ok": true, "fileName": fileName, "id": captureID])
+            } catch {
+                sendJSON(connection, status: "500 Internal Server Error", object: ["error": error.localizedDescription])
+            }
+
+        case ("GET", "/api/search"):
+            let q = (queryItems.first(where: { $0.name == "q" })?.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let kindFilter = (queryItems.first(where: { $0.name == "kind" })?.value ?? "all").lowercased()
+            let limit = min(max(Int(queryItems.first(where: { $0.name == "limit" })?.value ?? "25") ?? 25, 1), 60)
+            let outcome = (try? await unifiedSearch.search(query: q, kindFilter: kindFilter, limit: limit)) ?? (hits: [], latencyMs: 0)
+            let items: [[String: Any]] = outcome.hits.map { hit in
+                [
+                    "fileID": hit.fileID,
+                    "chunkID": hit.chunkID,
+                    "fileName": hit.fileName,
+                    "path": hit.path,
+                    "ext": hit.ext,
+                    "byteSize": hit.byteSize,
+                    "modifiedAt": hit.modifiedAt,
+                    "snippet": hit.snippet,
+                    "pageNumber": hit.pageNumber as Any,
+                    "lineStart": hit.lineStart as Any,
+                    "mediaTimestampMs": hit.mediaTimestampMs as Any,
+                    "matchKind": hit.matchKind,
+                    "isICloudOffloaded": hit.isICloudOffloaded,
+                    "category": hit.category,
+                    "matchedConcepts": hit.matchedConcepts
+                ]
+            }
+            sendJSON(connection, object: ["query": q, "latencyMs": outcome.latencyMs, "results": items])
+
+        case ("GET", "/api/recent"):
+            struct RecentRow: Sendable {
+                let fileID: String; let fileName: String; let path: String; let ext: String; let byteSize: Int64; let modifiedAt: Double
+            }
+            let kindFilter = (queryItems.first(where: { $0.name == "kind" })?.value ?? "all").lowercased()
+            let limit = min(max(Int(queryItems.first(where: { $0.name == "limit" })?.value ?? "30") ?? 30, 1), 60)
+            let fetchedRows: [RecentRow] = (try? await database.queue.read { db in
+                try Row.fetchAll(db, sql: """
+                    SELECT id, file_name, current_path, file_extension, byte_size, modified_at
+                    FROM files WHERE is_deleted = 0
+                    ORDER BY modified_at DESC LIMIT 120
+                    """).map { row in
+                    RecentRow(
+                        fileID: (row["id"] as String?) ?? "",
+                        fileName: (row["file_name"] as String?) ?? "",
+                        path: (row["current_path"] as String?) ?? "",
+                        ext: ((row["file_extension"] as String?) ?? "").lowercased(),
+                        byteSize: (row["byte_size"] as Int64?) ?? 0,
+                        modifiedAt: (row["modified_at"] as Double?) ?? 0
+                    )
+                }
+            }) ?? []
+            let filtered = fetchedRows
+                .filter { UnifiedSearch.matchesKind(ext: $0.ext, fileName: $0.fileName, filter: kindFilter) }
+                .sorted { a, b in
+                    let ta = IndexingPriority.tier(forPath: a.path)
+                    let tb = IndexingPriority.tier(forPath: b.path)
+                    if ta != tb { return ta > tb }
+                    return a.modifiedAt > b.modifiedAt
+                }
+                .prefix(limit)
+            sendJSON(connection, object: ["files": filtered.map { r in
+                ["fileID": r.fileID, "fileName": r.fileName, "path": r.path, "ext": r.ext, "byteSize": r.byteSize, "modifiedAt": r.modifiedAt]
+            }])
+
+        case ("POST", "/api/ask"):
+            guard let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any],
+                  let question = obj["question"] as? String, !question.isEmpty else {
+                sendJSON(connection, status: "400 Bad Request", object: ["error": "question is required"])
+                return
+            }
+            let start = Date()
+            let response = try? await askEngine.ask(question: question) { q in
+                (try? await self.unifiedSearch.passages(for: q, limit: 8)) ?? []
+            }
+            let latencyMs = Date().timeIntervalSince(start) * 1000
+            guard let response else {
+                sendJSON(connection, status: "500 Internal Server Error", object: ["error": "Ask failed"])
+                return
+            }
+            switch response.outcome {
+            case .answered(let answer):
+                sendJSON(connection, object: [
+                    "outcome": "answered",
+                    "latencyMs": (latencyMs * 10).rounded() / 10,
+                    "sentences": answer.sentences.map { ["text": $0.text, "citations": $0.citations] },
+                    "sources": answer.sources.map { ["index": $0.index, "fileName": $0.fileName, "path": $0.path, "pageNumber": $0.pageNumber as Any, "lineStart": $0.lineStart as Any, "passage": $0.passage] }
+                ])
+            case .abstained(let closest):
+                sendJSON(connection, object: ["outcome": "abstained", "latencyMs": (latencyMs * 10).rounded() / 10, "closestFiles": closest])
+            case .unanswerable:
+                sendJSON(connection, object: ["outcome": "unanswerable", "latencyMs": (latencyMs * 10).rounded() / 10])
+            }
+
+        case ("GET", "/api/essentials"):
+            let proactive = ProactiveEngine(database: database)
+            let items = proactive.documentRadar(limit: 40)
+                .filter { ["id_proof", "credentials", "bank_doc", "travel"].contains($0.category) }
+                .map { item -> [String: Any] in
+                    let ext = (item.fileName as NSString).pathExtension.lowercased()
+                    let attrs = try? FileManager.default.attributesOfItem(atPath: item.path)
+                    let size = (attrs?[.size] as? Int64) ?? 0
+                    let mtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+                    return [
+                        "fileID": item.fileID,
+                        "fileName": item.fileName,
+                        "path": item.path,
+                        "ext": ext,
+                        "byteSize": size,
+                        "modifiedAt": mtime,
+                        "category": item.category,
+                        "printedDate": item.printedDate as Any,
+                        "isICloudOffloaded": item.isICloudOffloaded
+                    ]
+                }
+            sendJSON(connection, object: ["files": items])
+
+        case ("GET", "/api/proactive"):
+            let proactive = ProactiveEngine(database: database)
+            let triage = proactive.inboxTriageSuggestions(limit: 20).map { s -> [String: Any] in
+                [
+                    "fileID": s.fileID, "fileName": s.fileName, "currentPath": s.currentPath,
+                    "category": s.category, "suggestedFolder": s.suggestedFolder, "reason": s.reason
+                ]
+            }
+            let radar = proactive.documentRadar(limit: 25).map { r -> [String: Any] in
+                [
+                    "fileID": r.fileID, "fileName": r.fileName, "path": r.path,
+                    "category": r.category, "printedDate": r.printedDate as Any, "isICloudOffloaded": r.isICloudOffloaded
+                ]
+            }
+            sendJSON(connection, object: ["triage": triage, "radar": radar])
+
+        case ("POST", "/api/event"):
+            guard let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any],
+                  let fileID = obj["fileID"] as? String else {
+                sendJSON(connection, status: "400 Bad Request", object: ["error": "fileID is required"])
+                return
+            }
+            let query = (obj["query"] as? String) ?? ""
+            let actionStr = (obj["action"] as? String) ?? "open"
+            let action = PersonalMemoryStore.Action(rawValue: actionStr) ?? .open
+            unifiedSearch.memory.record(query: query, fileID: fileID, action: action)
+            sendJSON(connection, object: ["ok": true])
+
+        case ("GET", "/api/file"):
+            guard let fileID = queryItems.first(where: { $0.name == "id" })?.value else {
+                sendJSON(connection, status: "400 Bad Request", object: ["error": "id is required"])
+                return
+            }
+            await serveFile(fileID: fileID, req: req, queryItems: queryItems, connection: connection)
+
+        default:
+            sendJSON(connection, status: "404 Not Found", object: ["error": "Not found"])
+        }
+    }
+
+    private func serveFile(fileID: String, req: HTTPRequestParser.Request, queryItems: [URLQueryItem], connection: NWConnection) async {
+        let inline = queryItems.first(where: { $0.name == "inline" })?.value == "1"
+        let sourceQuery = queryItems.first(where: { $0.name == "q" })?.value ?? ""
+        if !sourceQuery.isEmpty {
+            unifiedSearch.memory.record(query: sourceQuery, fileID: fileID, action: inline ? .preview : .download)
+        }
+        let record: (name: String, path: String)? = try? await database.queue.read { db in
+            guard let row = try Row.fetchOne(db, sql: """
+                SELECT file_name, current_path FROM files WHERE id = ? AND is_deleted = 0
+                """, arguments: [fileID]) else { return nil }
+            return (row["file_name"], row["current_path"])
+        }
+        guard let record else {
+            sendJSON(connection, status: "404 Not Found", object: ["error": "File not found in index"])
+            return
+        }
+        let fileURL = URL(fileURLWithPath: record.path)
+        if UnifiedSearch.isICloudOffloaded(path: record.path) {
+            try? FileManager.default.startDownloadingUbiquitousItem(at: fileURL)
+            sendJSON(connection, status: "202 Accepted", object: [
+                "status": "downloading_from_icloud",
+                "fileName": record.name,
+                "message": "This file is still downloading from iCloud Drive on your Mac."
+            ])
+            return
+        }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: record.path),
+              let totalSize = (attrs[.size] as? NSNumber)?.int64Value,
+              let handle = FileHandle(forReadingAtPath: record.path) else {
+            sendJSON(connection, status: "404 Not Found", object: ["error": "File unavailable or drive unplugged"])
+            return
+        }
+
+        let mime = inline ? Self.mimeType(for: record.name) : "application/octet-stream"
+        let disposition = AddressPicker.contentDisposition(inline: inline, fileName: record.name)
+        var extraHeaders = [
+            "Content-Disposition": disposition,
+            "Accept-Ranges": "bytes"
+        ]
+
+        let range = AddressPicker.parseRange(req.headers["range"], totalSize: totalSize)
+        let status: String
+        let startOffset: Int64
+        let lengthToSend: Int64
+        if let range {
+            status = "206 Partial Content"
+            startOffset = range.lowerBound
+            lengthToSend = range.upperBound - range.lowerBound + 1
+            extraHeaders["Content-Range"] = "bytes \(range.lowerBound)-\(range.upperBound)/\(totalSize)"
+        } else {
+            status = "200 OK"
+            startOffset = 0
+            lengthToSend = totalSize
+        }
+
+        var header = "HTTP/1.1 \(status)\r\nContent-Type: \(mime)\r\nContent-Length: \(lengthToSend)\r\nConnection: close\r\n"
+        for (k, v) in extraHeaders { header += "\(k): \(v)\r\n" }
+        header += "\r\n"
+
+        do {
+            try handle.seek(toOffset: UInt64(startOffset))
+        } catch {
+            try? handle.close()
+            sendJSON(connection, status: "500 Internal Server Error", object: ["error": "Could not seek file"])
+            return
+        }
+
+        connection.send(content: Data(header.utf8), completion: .contentProcessed { [weak self] _ in
+            self?.streamChunks(handle: handle, remaining: lengthToSend, connection: connection)
+        })
+    }
+
+    private func streamChunks(handle: FileHandle, remaining: Int64, connection: NWConnection) {
+        if remaining <= 0 {
+            try? handle.close()
+            connection.cancel()
+            return
+        }
+        let chunkSize = Int(min(remaining, 64 * 1024))
+        let chunk = (try? handle.read(upToCount: chunkSize)) ?? Data()
+        if chunk.isEmpty {
+            try? handle.close()
+            connection.cancel()
+            return
+        }
+        connection.send(content: chunk, completion: .contentProcessed { [weak self] error in
+            if error != nil {
+                try? handle.close()
+                connection.cancel()
+                return
+            }
+            self?.streamChunks(handle: handle, remaining: remaining - Int64(chunk.count), connection: connection)
+        })
+    }
+
+    // MARK: - Helpers
+
+    private func extractBearer(from headers: [String: String]) -> String? {
+        guard let auth = headers["authorization"],
+              auth.lowercased().hasPrefix("bearer ") else { return nil }
+        let token = String(auth.dropFirst(7)).trimmingCharacters(in: .whitespaces)
+        return token.isEmpty ? nil : token
+    }
+
+    private func emitJSON(_ object: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: object),
+              let line = String(data: data, encoding: .utf8) else { return }
+        stdoutLock.lock()
+        print(line)
+        fflush(stdout)
+        stdoutLock.unlock()
+    }
+
+    private func sendJSON(_ connection: NWConnection, status: String = "200 OK", object: [String: Any]) {
+        let data = (try? JSONSerialization.data(withJSONObject: object)) ?? Data("{}".utf8)
+        send(connection, status: status, contentType: "application/json", body: data)
+    }
+
+    private func send(_ connection: NWConnection, status: String, contentType: String, extraHeaders: [String: String] = [:], body: Data) {
+        var header = "HTTP/1.1 \(status)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n"
+        for (k, v) in extraHeaders { header += "\(k): \(v)\r\n" }
+        header += "\r\n"
+        var payload = Data(header.utf8)
+        payload.append(body)
+        connection.send(content: payload, completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+
+    private static func mimeType(for fileName: String) -> String {
+        switch (fileName as NSString).pathExtension.lowercased() {
+        case "pdf": return "application/pdf"
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "heic": return "image/heic"
+        case "gif": return "image/gif"
+        case "webp": return "image/webp"
+        case "txt", "md", "swift", "py", "js", "ts", "json", "csv": return "text/plain; charset=utf-8"
+        case "mp4", "m4v": return "video/mp4"
+        case "mov": return "video/quicktime"
+        case "mp3": return "audio/mpeg"
+        case "m4a": return "audio/mp4"
+        default: return "application/octet-stream"
+        }
+    }
+
+    private static func loadOrCreateServerID(in supportDir: URL) -> String {
+        let url = supportDir.appendingPathComponent("server_id.txt")
+        if let existing = try? String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+           !existing.isEmpty {
+            return existing
+        }
+        let id = "dowse-" + UUID().uuidString.lowercased()
+        try? FileManager.default.createDirectory(at: supportDir, withIntermediateDirectories: true)
+        try? Data(id.utf8).write(to: url, options: .atomic)
+        return id
+    }
+
+    static func detectAddresses() -> AddressPicker.SelectedAddresses {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else {
+            return AddressPicker.SelectedAddresses(lan: nil, tailscale: nil)
+        }
+        defer { freeifaddrs(ifaddr) }
+        var infos: [AddressPicker.InterfaceInfo] = []
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = cursor {
+            defer { cursor = current.pointee.ifa_next }
+            guard let addr = current.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET) else { continue }
+            let name = String(cString: current.pointee.ifa_name)
+            let flags = Int32(current.pointee.ifa_flags)
+            let isUp = (flags & IFF_UP) != 0
+            let isLoopback = (flags & IFF_LOOPBACK) != 0
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+                let ip = String(decoding: host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+                infos.append(.init(name: name, ip: ip, isUp: isUp, isLoopback: isLoopback))
+            }
+        }
+        return AddressPicker.pick(from: infos)
+    }
+}
+
+@main
+struct DowseServerMain {
+    static func main() throws {
+        let args = CommandLine.arguments
+        let defaultSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Dowse", isDirectory: true)
+        let supportDir: URL
+        if let idx = args.firstIndex(of: "--support-dir"), idx + 1 < args.count {
+            supportDir = URL(fileURLWithPath: args[idx + 1], isDirectory: true)
+        } else {
+            supportDir = defaultSupport
+        }
+        try FileManager.default.createDirectory(at: supportDir, withIntermediateDirectories: true)
+
+        let dbPath: String
+        if let idx = args.firstIndex(of: "--db"), idx + 1 < args.count {
+            dbPath = args[idx + 1]
+        } else {
+            dbPath = supportDir.appendingPathComponent("dowse.sqlite").path
+        }
+        let port: UInt16
+        if let idx = args.firstIndex(of: "--port"), idx + 1 < args.count, let parsed = UInt16(args[idx + 1]) {
+            port = parsed
+        } else {
+            port = 7842
+        }
+        let managed = args.contains("--managed")
+
+        let tlsIdentity = try TLSIdentity.loadOrCreate(in: supportDir)
+        let database = try BrainDatabase(path: dbPath)
+        let server = CompanionServer(
+            database: database,
+            supportDir: supportDir,
+            port: port,
+            tlsIdentity: tlsIdentity,
+            managed: managed
+        )
+        try server.start()
+        dispatchMain()
+    }
+}

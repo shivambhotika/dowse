@@ -16,6 +16,7 @@ let package = Package(
         .library(name: "Evals", targets: ["Evals"]),
         .library(name: "DesignSystem", targets: ["DesignSystem"]),
         .library(name: "AppUI", targets: ["AppUI"]),
+        .library(name: "CompanionCore", targets: ["CompanionCore"]),
         .library(name: "Docs", targets: ["Docs"])
     ],
     dependencies: [
@@ -24,7 +25,7 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "App",
-            dependencies: ["Engine", "Models", "Actions", "AppUI", "DesignSystem"],
+            dependencies: ["Engine", "Models", "Actions", "AppUI", "DesignSystem", "CompanionCore"],
             path: "App"
         ),
         .executableTarget(
@@ -39,6 +40,7 @@ let package = Package(
             name: "DowseServer",
             dependencies: [
                 "Engine",
+                "CompanionCore",
                 .product(name: "GRDB", package: "grdb-vector")
             ],
             path: "DowseServer"
@@ -74,6 +76,10 @@ let package = Package(
             path: "AppUI"
         ),
         .target(
+            name: "CompanionCore",
+            path: "CompanionCore"
+        ),
+        .target(
             name: "Docs",
             path: "Docs",
             exclude: ["PRD.md", "PRODUCT.md", "SPEC.md", "DECISIONS.md", "BUGS.md", "DESIGN.md", "PRODUCT_DECISIONS.md", "ACCESSIBILITY.md", "design"],
@@ -87,6 +93,11 @@ let package = Package(
                 .product(name: "GRDB", package: "grdb-vector")
             ],
             path: "Tests/EngineTests"
+        ),
+        .testTarget(
+            name: "CompanionCoreTests",
+            dependencies: ["CompanionCore"],
+            path: "Tests/CompanionCoreTests"
         )
     ]
 )
