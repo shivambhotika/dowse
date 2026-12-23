@@ -308,7 +308,7 @@ struct LiveCleanupView: View {
 
             // Footer
             HStack {
-                Text("\(DesignSystem.countString(selectedPaths.count, singular: "file")) selected · \(Self.formatBytes(selectedBytes)) · Trash only, undoable")
+                Text("\(DesignSystem.countString(selectedPaths.count, singular: "file")) selected · Up to \(Self.formatBytes(selectedBytes)) · Space is freed when you empty the Trash")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                 Spacer()
