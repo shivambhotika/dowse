@@ -252,6 +252,10 @@ struct UndoSheetContainer: View {
         }
         do {
             let report = try state.ledger.undo(batchID: uuid, resolutions: resolutions)
+            if report.undone > 0 {
+                SafetySettingsStore.handleUndoneBatch(batchID: uuid, database: state.database)
+                state.refreshInboxCount()
+            }
             if report.failed > 0 {
                 errorText = "Restored \(report.undone). \(report.failed) couldn't be restored. You can retry from History."
                 return

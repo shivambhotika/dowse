@@ -49,6 +49,10 @@ public final class DowseAppState: ObservableObject {
 
     /// Inbox suggestions waiting for a decision; drives the sidebar badge.
     @Published private(set) var inboxReviewCount = 0
+    /// Number of items pinned on the cross-search File Shelf.
+    @Published private(set) var shelfCount = 0
+    /// Pre-filled rule draft handed from Inbox "Review Rule" to RulesView.
+    @Published var pendingRuleDraft: CompiledRule?
 
     // Folders
     @Published var storedFolders: [StoredWatchedFolder] = []
@@ -161,6 +165,7 @@ public final class DowseAppState: ObservableObject {
         reloadFolders()
         refreshStatus()
         refreshInboxCount()
+        refreshShelfCount()
         // Warm up word embeddings off the main thread so the first search feels instant.
         let warmDB = self.database
         Task.detached(priority: .utility) {
@@ -436,6 +441,29 @@ public final class DowseAppState: ObservableObject {
             let count = ProactiveEngine(database: database).inboxTriageSuggestions(limit: 99, excludingIDs: skipped).count
             await MainActor.run { self.inboxReviewCount = count }
         }
+    }
+
+    public func refreshShelfCount() {
+        let count = FileShelfStore(database: database).count
+        self.shelfCount = count
+    }
+
+    public func addToShelf(fileID: String) {
+        FileShelfStore(database: database).add(fileID: fileID)
+        refreshShelfCount()
+        showToast("Added to shelf.")
+    }
+
+    public func protectFolder(forFilePath path: String) {
+        let folder = (path as NSString).deletingLastPathComponent
+        guard !folder.isEmpty else { return }
+        var folders = SafetySettingsStore.protectedFolders(database: database)
+        if !folders.contains(folder) {
+            folders.append(folder)
+            SafetySettingsStore.setProtectedFolders(folders, database: database)
+        }
+        refreshInboxCount()
+        showToast("Protected \((folder as NSString).lastPathComponent).")
     }
 
     public func removeFilterToken(_ token: FilterToken) {

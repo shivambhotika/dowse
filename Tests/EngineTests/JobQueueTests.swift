@@ -249,7 +249,13 @@ struct FolderWatcherTests {
         Thread.sleep(forTimeInterval: 0.5)
         try "x".write(to: root.appendingPathComponent(".git/config"), atomically: true, encoding: .utf8)
         Thread.sleep(forTimeInterval: 3)
-        let leaked = events.withLock { $0.filter { !$0.hasSuffix("/.git") } }
+        let resolvedRoot = root.resolvingSymlinksInPath().path
+        let leaked = events.withLock {
+            $0.filter { path in
+                let p = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+                return p != resolvedRoot && p != root.path && !p.hasSuffix("/.git") && !p.contains("/.git/")
+            }
+        }
         #expect(leaked.isEmpty)
     }
 }

@@ -58,6 +58,29 @@ public struct CleanupAnalyzer: Sendable {
         public var fileName: String
         public var byteSize: Int64
         public var modifiedAt: TimeInterval
+        public var createdAt: TimeInterval
+        public var sourceURL: String?
+        public var category: String?
+
+        public init(
+            id: String,
+            path: String,
+            fileName: String,
+            byteSize: Int64,
+            modifiedAt: TimeInterval,
+            createdAt: TimeInterval = 0,
+            sourceURL: String? = nil,
+            category: String? = nil
+        ) {
+            self.id = id
+            self.path = path
+            self.fileName = fileName
+            self.byteSize = byteSize
+            self.modifiedAt = modifiedAt
+            self.createdAt = createdAt
+            self.sourceURL = sourceURL
+            self.category = category
+        }
     }
 
     public struct NearDuplicatePair: Sendable, Equatable, Identifiable {
@@ -118,13 +141,47 @@ public struct CleanupAnalyzer: Sendable {
     }
 
     public func analyze() throws -> Findings {
-        let exact = try duplicateGroups()
-        let exactIDs = Set(exact.flatMap { $0.files.map(\.id) })
-        return try Findings(
-            duplicateGroups: exact,
-            redundantInstallers: redundantInstallers(),
-            oldScreenshots: oldScreenshots(),
-            nearDuplicates: nearDuplicatePairs(excludingIDs: exactIDs)
+        let protectedFolders = SafetySettingsStore.protectedFolders(database: database)
+        let cooldownDays = SafetySettingsStore.cooldownDays(database: database)
+        return try analyze(protectedFolders: protectedFolders, cooldownDays: cooldownDays, now: now())
+    }
+
+    public func analyze(protectedFolders: [String], cooldownDays: Int, now currentNow: Date = Date()) throws -> Findings {
+        let isExcluded: (CleanupFile) -> Bool = { file in
+            if !protectedFolders.isEmpty && CleanupSafety.isProtected(path: file.path, protectedFolders: protectedFolders) {
+                return true
+            }
+            if cooldownDays > 0 && file.createdAt > 0 && CleanupSafety.isWithinCooldown(addedAt: file.createdAt, cooldownDays: cooldownDays, now: currentNow) {
+                return true
+            }
+            return false
+        }
+
+        let rawDuplicates = try duplicateGroups()
+        let filteredDuplicates: [DuplicateGroup] = rawDuplicates.compactMap { group in
+            let protectedCopies = group.files.filter { !protectedFolders.isEmpty && CleanupSafety.isProtected(path: $0.path, protectedFolders: protectedFolders) }
+            let removable = group.files.filter { !isExcluded($0) }
+            // Keep at least one copy (prefer a protected copy if present, and never mark protected copies removable).
+            if let protectedKeeper = protectedCopies.first {
+                guard !removable.isEmpty else { return nil }
+                let ordered = [protectedKeeper] + removable
+                let reclaim = CleanupSafety.reclaimableBytes(keptPath: protectedKeeper.path, candidatePaths: removable.map { ($0.path, $0.byteSize) })
+                return DuplicateGroup(sha256: group.sha256, files: ordered, reclaimableBytes: reclaim)
+            }
+            guard removable.count > 1 else { return nil }
+            let reclaim = CleanupSafety.reclaimableBytes(keptPath: removable[0].path, candidatePaths: removable.dropFirst().map { ($0.path, $0.byteSize) })
+            return DuplicateGroup(sha256: group.sha256, files: removable, reclaimableBytes: reclaim)
+        }
+        let exactIDs = Set(filteredDuplicates.flatMap { $0.files.map(\.id) })
+        let installers = try redundantInstallers().filter { !isExcluded($0) }
+        let screenshots = try oldScreenshots(now: currentNow).filter { !isExcluded($0) }
+        let near = try nearDuplicatePairs(excludingIDs: exactIDs).filter { !isExcluded($0.first) && !isExcluded($0.second) }
+
+        return Findings(
+            duplicateGroups: filteredDuplicates,
+            redundantInstallers: installers,
+            oldScreenshots: screenshots,
+            nearDuplicates: near
         )
     }
 
@@ -191,7 +248,8 @@ public struct CleanupAnalyzer: Sendable {
     private func duplicateGroups() throws -> [DuplicateGroup] {
         try database.queue.read { db in
             let rows = try Row.fetchAll(db, sql: """
-                SELECT id, current_path, file_name, byte_size, modified_at, sha256
+                SELECT id, current_path, file_name, byte_size, modified_at, created_at, source_url, sha256,
+                       (SELECT category FROM file_entities fe WHERE fe.file_id = files.id AND fe.entity_type = 'doc_type' LIMIT 1) AS doc_cat
                 FROM files
                 WHERE is_deleted = 0 AND sha256 IS NOT NULL AND sha256 != ''
                 AND sha256 IN (
@@ -209,7 +267,10 @@ public struct CleanupAnalyzer: Sendable {
                     path: row["current_path"],
                     fileName: row["file_name"],
                     byteSize: row["byte_size"],
-                    modifiedAt: row["modified_at"]
+                    modifiedAt: row["modified_at"],
+                    createdAt: (row["created_at"] as Double?) ?? 0,
+                    sourceURL: row["source_url"],
+                    category: row["doc_cat"]
                 )
                 let sha: String = row["sha256"]
                 if groups[sha] == nil {
@@ -221,11 +282,11 @@ public struct CleanupAnalyzer: Sendable {
                 guard let files = groups[sha], files.count > 1 else {
                     return nil
                 }
-                let keeperBytes = files[0].byteSize
+                let reclaim = CleanupSafety.reclaimableBytes(keptPath: files[0].path, candidatePaths: files.dropFirst().map { ($0.path, $0.byteSize) })
                 return DuplicateGroup(
                     sha256: sha,
                     files: files,
-                    reclaimableBytes: files.dropFirst().reduce(0) { $0 + $1.byteSize } + (files.count > 1 ? 0 : keeperBytes)
+                    reclaimableBytes: reclaim
                 )
             }
         }
@@ -241,7 +302,8 @@ public struct CleanupAnalyzer: Sendable {
         }
         return try database.queue.read { db in
             let rows = try Row.fetchAll(db, sql: """
-                SELECT id, current_path, file_name, byte_size, modified_at
+                SELECT id, current_path, file_name, byte_size, modified_at, created_at, source_url,
+                       (SELECT category FROM file_entities fe WHERE fe.file_id = files.id AND fe.entity_type = 'doc_type' LIMIT 1) AS doc_cat
                 FROM files
                 WHERE is_deleted = 0 AND file_extension IN ('dmg', 'pkg')
                 """)
@@ -259,7 +321,10 @@ public struct CleanupAnalyzer: Sendable {
                     path: row["current_path"],
                     fileName: fileName,
                     byteSize: row["byte_size"],
-                    modifiedAt: row["modified_at"]
+                    modifiedAt: row["modified_at"],
+                    createdAt: (row["created_at"] as Double?) ?? 0,
+                    sourceURL: row["source_url"],
+                    category: row["doc_cat"]
                 )
             }
         }
@@ -267,11 +332,12 @@ public struct CleanupAnalyzer: Sendable {
 
     /// macOS screenshot naming is stable across a decade ("Screenshot 2024-…" /
     /// "Screen Shot 2019-…"), which makes this a safe pattern match rather than a guess.
-    private func oldScreenshots() throws -> [CleanupFile] {
-        let cutoff = now().timeIntervalSince1970 - 90 * 86_400
+    private func oldScreenshots(now currentNow: Date? = nil) throws -> [CleanupFile] {
+        let cutoff = (currentNow ?? now()).timeIntervalSince1970 - 90 * 86_400
         return try database.queue.read { db in
             let rows = try Row.fetchAll(db, sql: """
-                SELECT id, current_path, file_name, byte_size, modified_at
+                SELECT id, current_path, file_name, byte_size, modified_at, created_at, source_url,
+                       (SELECT category FROM file_entities fe WHERE fe.file_id = files.id AND fe.entity_type = 'doc_type' LIMIT 1) AS doc_cat
                 FROM files
                 WHERE is_deleted = 0
                 AND file_extension IN ('png', 'jpg', 'jpeg')
@@ -284,7 +350,10 @@ public struct CleanupAnalyzer: Sendable {
                     path: row["current_path"],
                     fileName: row["file_name"],
                     byteSize: row["byte_size"],
-                    modifiedAt: row["modified_at"]
+                    modifiedAt: row["modified_at"],
+                    createdAt: (row["created_at"] as Double?) ?? 0,
+                    sourceURL: row["source_url"],
+                    category: row["doc_cat"]
                 )
             }
         }

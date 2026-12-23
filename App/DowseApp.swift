@@ -4,6 +4,11 @@ import Engine
 import AppUI
 import DesignSystem
 
+extension Notification.Name {
+    static let dowseOpenFirstRun = Notification.Name("dowse.openFirstRun")
+    static let dowseOpenRules = Notification.Name("dowse.openRules")
+}
+
 /// Holds the eagerly created app state. Created in the App struct's init, which runs
 /// before any scene body or the application delegate, so no view ever renders without it.
 @MainActor
@@ -38,6 +43,13 @@ struct DowseApp: App {
             try? AppServices.state?.database.setSetting("1", forKey: "hasCompletedFirstRun")
             return
         }
+        if let idx = CommandLine.arguments.firstIndex(of: "--storage-root"),
+           idx + 1 < CommandLine.arguments.count {
+            let rootURL = URL(fileURLWithPath: CommandLine.arguments[idx + 1], isDirectory: true)
+            try? FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+            AppServices.state = try? DowseAppState(storageRoot: rootURL)
+            return
+        }
         #endif
         AppServices.state = try? DowseAppState()
     }
@@ -57,6 +69,30 @@ struct DowseApp: App {
                 DowseSettingsView(state: state) { hotkey in
                     guard let manager = AppServices.hotkeyManager else { return .conflict }
                     return manager.register(hotkey)
+                }
+            }
+        }
+        .commands {
+            CommandGroup(replacing: .help) {
+                Button("Run Setup Again") {
+                    guard let state = AppServices.state else { return }
+                    try? state.database.setSetting("0", forKey: "hasCompletedFirstRun")
+                    UserDefaults.standard.set(1, forKey: "dowse.firstRunStep")
+                    NotificationCenter.default.post(name: .dowseOpenFirstRun, object: nil)
+                }
+                Button("Copy Diagnostics") {
+                    guard let state = AppServices.state else { return }
+                    let report = """
+                    Dowse Diagnostics
+                    macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)
+                    Indexed files: \(state.searchableCount)
+                    Watched folders: \(state.storedFolders.count)
+                    Protected folders: \(SafetySettingsStore.protectedFolders(database: state.database).count)
+                    Suggestion wait days: \(SafetySettingsStore.cooldownDays(database: state.database))
+                    """
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(report, forType: .string)
+                    state.showToast("Copied diagnostics.")
                 }
             }
         }
@@ -389,7 +425,7 @@ struct CommandBarContainerView: View {
                 mode: host.mode,
                 tokens: state.activeTokens,
                 groups: resultGroups(hits),
-                statusText: state.statusText,
+                statusText: state.shelfCount > 0 ? "\(state.statusText) · \(state.shelfCount) on shelf" : state.statusText,
                 toast: state.toastMessage,
                 onSubmit: submit,
                 onReveal: revealSelection,
@@ -595,7 +631,21 @@ struct CommandBarContainerView: View {
             state.showToast("Copied path")
         case "ask":
             ask(about: selected.fileName)
+        case "shelf":
+            state.addToShelf(fileID: selected.fileID)
+        case "protect":
+            state.protectFolder(forFilePath: selected.path)
         case "move":
+            let protected = SafetySettingsStore.protectedFolders(database: state.database)
+            if CleanupSafety.isProtected(path: selected.path, protectedFolders: protected) {
+                let alert = NSAlert()
+                alert.messageText = "Move protected file?"
+                alert.informativeText = "\(selected.fileName) is inside a protected folder. Do you still want to move it?"
+                alert.alertStyle = .warning
+                alert.addButton(withTitle: "Move Anyway")
+                alert.addButton(withTitle: "Cancel")
+                guard alert.runModal() == .alertFirstButtonReturn else { return }
+            }
             guard let destination = FolderPicker.choose(startingAt: url.deletingLastPathComponent()) else { return }
             do {
                 state.query = "> move \(selected.fileName)"
@@ -672,6 +722,12 @@ struct DowseMainWindow: View {
             if (try? state.database.setting(forKey: "hasCompletedFirstRun")) != "1" {
                 showingFirstRun = true
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .dowseOpenFirstRun)) { _ in
+            showingFirstRun = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .dowseOpenRules)) { _ in
+            selection = .rules
         }
         .sheet(isPresented: $showingFirstRun) {
             FirstRunContainer(state: state) {

@@ -28,19 +28,27 @@ public enum CleanupSafety {
         "invoice", "receipt", "contract", "lease", "agreement", "visa"
     ]
 
-    /// Deterministic rule-based verdict (never AI). Sensitive personal documents and
-    /// the only copy of a personal file are NEVER marked `safeToRemove`.
+    private static let sensitiveCategories: Set<String> = [
+        "id_proof", "credentials", "bank_doc", "tax_return", "contract"
+    ]
+
+    /// Deterministic rule-based verdict (never AI). Sensitive personal documents (by name OR saved category)
+    /// and the only copy of a personal file are NEVER marked `safeToRemove`.
     public static func explain(
         fileName: String,
         kind: String, // "duplicate", "installer", "screenshot", "near_duplicate"
         hasOtherExactCopy: Bool,
         isAppInstalled: Bool = false,
         sourceURL: String? = nil,
-        isProtected: Bool = false
+        isProtected: Bool = false,
+        category: String? = nil
     ) -> CleanupExplanation {
         let domain = sourceURL.flatMap { URL(string: $0)?.host }
         if isProtected {
             return CleanupExplanation(verdict: .keep, reason: "Inside a protected folder.", sourceDomain: domain)
+        }
+        if let cat = category?.lowercased(), sensitiveCategories.contains(cat) {
+            return CleanupExplanation(verdict: .keep, reason: "Looks like an important personal document.", sourceDomain: domain)
         }
         let lower = fileName.lowercased()
         if sensitiveTerms.contains(where: { lower.contains($0) }) {
@@ -143,6 +151,43 @@ public enum SafetySettingsStore {
     public static let protectedFoldersKey = "protectedFoldersJSON"
     public static let cooldownDaysKey = "suggestionCooldownDays"
     public static let undoneMovesKey = "undoneSuggestedMovesJSON"
+    public static let suggestedBatchesKey = "suggestedMoveBatchesJSON"
+
+    public struct SuggestedMoveRecord: Codable, Sendable {
+        public let fileID: String
+        public let destinationFolder: String
+        public init(fileID: String, destinationFolder: String) {
+            self.fileID = fileID
+            self.destinationFolder = destinationFolder
+        }
+    }
+
+    public static func recordSuggestedMoveBatch(batchID: UUID, items: [SuggestedMoveRecord], database: BrainDatabase) {
+        guard !items.isEmpty else { return }
+        var map = loadSuggestedMoveBatches(database: database)
+        map[batchID.uuidString] = items
+        if let data = try? JSONEncoder().encode(map) {
+            try? database.setSetting(String(decoding: data, as: UTF8.self), forKey: suggestedBatchesKey)
+        }
+    }
+
+    public static func handleUndoneBatch(batchID: UUID, database: BrainDatabase) {
+        var map = loadSuggestedMoveBatches(database: database)
+        guard let items = map.removeValue(forKey: batchID.uuidString) else { return }
+        for item in items {
+            recordUndoneSuggestedMove(fileID: item.fileID, destinationFolder: item.destinationFolder, database: database)
+        }
+        if let data = try? JSONEncoder().encode(map) {
+            try? database.setSetting(String(decoding: data, as: UTF8.self), forKey: suggestedBatchesKey)
+        }
+    }
+
+    private static func loadSuggestedMoveBatches(database: BrainDatabase) -> [String: [SuggestedMoveRecord]] {
+        guard let raw = try? database.setting(forKey: suggestedBatchesKey),
+              let data = raw.data(using: .utf8),
+              let map = try? JSONDecoder().decode([String: [SuggestedMoveRecord]].self, from: data) else { return [:] }
+        return map
+    }
 
     public static func protectedFolders(database: BrainDatabase) -> [String] {
         guard let raw = try? database.setting(forKey: protectedFoldersKey),

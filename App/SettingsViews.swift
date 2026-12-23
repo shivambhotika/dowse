@@ -63,7 +63,7 @@ private struct FoldersSettingsTab: View {
     @State private var protectedFolders: [String] = []
     @State private var cooldownDays: Int = 3
     @State private var diagnosticsCopied = false
-    @AppStorage("dowse.firstRunCompleted") private var firstRunCompleted = false
+    @State private var confirmResetSuggestions = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -173,13 +173,12 @@ private struct FoldersSettingsTab: View {
 
             HStack(spacing: 10) {
                 Button("Reset Suggestions") {
-                    SafetySettingsStore.resetSuggestions(database: state.database)
-                    state.showToast("Suggestions reset.")
+                    confirmResetSuggestions = true
                 }
                 Button("Run Setup Again") {
-                    firstRunCompleted = false
+                    try? state.database.setSetting("0", forKey: "hasCompletedFirstRun")
                     UserDefaults.standard.set(1, forKey: "dowse.firstRunStep")
-                    state.showToast("Setup will open on next launch.")
+                    NotificationCenter.default.post(name: .dowseOpenFirstRun, object: nil)
                 }
                 Button(diagnosticsCopied ? "Copied Diagnostics" : "Copy Diagnostics") {
                     let report = """
@@ -203,6 +202,16 @@ private struct FoldersSettingsTab: View {
         .onAppear {
             protectedFolders = SafetySettingsStore.protectedFolders(database: state.database)
             cooldownDays = SafetySettingsStore.cooldownDays(database: state.database)
+        }
+        .confirmationDialog("Reset all suggestions?", isPresented: $confirmResetSuggestions, titleVisibility: .visible) {
+            Button("Reset Suggestions", role: .destructive) {
+                SafetySettingsStore.resetSuggestions(database: state.database)
+                RuleSuggestionEngine(database: state.database).clearDismissals()
+                state.showToast("Suggestions reset.")
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Clears skipped files, undone move preferences, and dismissed rule suggestions.")
         }
     }
 }

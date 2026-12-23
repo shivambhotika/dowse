@@ -47,6 +47,10 @@ public struct RenamePattern: Sendable, Equatable {
     }
     public var kind: Kind
 
+    public init(kind: Kind) {
+        self.kind = kind
+    }
+
     /// Produces the new file name, or nil when the pattern changes nothing
     /// (a rename that renames nothing is a validation error, not a no-op).
     public func apply(to fileName: String) -> String? {

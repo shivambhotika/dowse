@@ -54,17 +54,32 @@ public struct ProactiveEngine: Sendable {
     }
 
     /// Suggests smart folder moves for recent unfiled files sitting in `~/Downloads/`.
-    public func inboxTriageSuggestions(limit: Int = 20, excludingIDs: Set<String> = []) -> [TriageSuggestion] {
+    public func inboxTriageSuggestions(
+        limit: Int = 20,
+        excludingIDs: Set<String> = [],
+        protectedFolders: [String]? = nil,
+        cooldownDays: Int? = nil,
+        undoneMoves: Set<String>? = nil,
+        now: Date = Date()
+    ) -> [TriageSuggestion] {
         struct RowData: Sendable {
-            let id: String; let name: String; let path: String; let category: String
+            let id: String; let name: String; let path: String; let category: String; let createdAt: TimeInterval
         }
-        // Skipped files are excluded in SQL, before LIMIT: filtering afterwards let a long
-        // skip list use up the whole page and hide newer suggestions. The list goes in as one
-        // JSON argument, so its size isn't bounded by SQLite's variable limit.
+        let activeProtected = protectedFolders ?? SafetySettingsStore.protectedFolders(database: database)
+        let activeCooldown = cooldownDays ?? SafetySettingsStore.cooldownDays(database: database)
+        let activeUndone = undoneMoves ?? SafetySettingsStore.undoneSuggestedMoves(database: database)
+        let cooldownCutoff: TimeInterval = activeCooldown > 0
+            ? now.timeIntervalSince1970 - TimeInterval(activeCooldown) * 86_400
+            : Date.distantFuture.timeIntervalSince1970
+        // Skipped files and cooldown-ineligible files are excluded in SQL, before LIMIT: filtering
+        // afterwards let a long skip list use up the whole page and hide newer suggestions. The list
+        // goes in as one JSON argument, so its size isn't bounded by SQLite's variable limit.
+        // Protected folders and undone (fileID, destinationFolder) pairs are filtered via symlink-safe
+        // Swift checks before taking `limit`, so we fetch all qualifying candidates first.
         let excludedJSON = (try? JSONEncoder().encode(excludingIDs.sorted())).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
         let rows: [RowData] = (try? database.queue.read { db in
             try Row.fetchAll(db, sql: """
-                SELECT f.id, f.file_name, f.current_path, e.category
+                SELECT f.id, f.file_name, f.current_path, e.category, f.created_at
                 FROM files f
                 JOIN file_entities e ON e.file_id = f.id AND e.entity_type = 'doc_type'
                 WHERE f.is_deleted = 0
@@ -74,16 +89,30 @@ public struct ProactiveEngine: Sendable {
                   AND lower(f.current_path) NOT LIKE '%/third_party/%'
                   AND lower(f.current_path) NOT LIKE '%/vendor/%'
                   AND e.category IN ('tax_return', 'invoice_receipt', 'bank_doc', 'id_proof', 'resume', 'contract', 'travel', 'credentials')
+                  AND f.created_at <= ?
                   AND f.id NOT IN (SELECT value FROM json_each(?))
                 GROUP BY f.id
                 ORDER BY f.modified_at DESC
-                LIMIT ?
-                """, arguments: [excludedJSON, limit]).map { row in
-                RowData(id: row["id"], name: row["file_name"], path: row["current_path"], category: row["category"])
+                """, arguments: [cooldownCutoff, excludedJSON]).map { row in
+                RowData(
+                    id: row["id"],
+                    name: row["file_name"],
+                    path: row["current_path"],
+                    category: row["category"],
+                    createdAt: row["created_at"]
+                )
             }
         }) ?? []
 
-        return rows.map { r in
+        var suggestions: [TriageSuggestion] = []
+        suggestions.reserveCapacity(min(limit, rows.count))
+        for r in rows {
+            if !activeProtected.isEmpty && CleanupSafety.isProtected(path: r.path, protectedFolders: activeProtected) {
+                continue
+            }
+            if activeCooldown > 0 && CleanupSafety.isWithinCooldown(addedAt: r.createdAt, cooldownDays: activeCooldown, now: now) {
+                continue
+            }
             let (folder, reason): (String, String) = {
                 switch r.category {
                 case "tax_return": return ("~/Documents/Finance/Tax", "Looks like a tax return")
@@ -97,15 +126,20 @@ public struct ProactiveEngine: Sendable {
                 default: return ("~/Documents", "Looks like a document")
                 }
             }()
-            return TriageSuggestion(
+            if activeUndone.contains("\(r.id)|\(folder)") {
+                continue
+            }
+            suggestions.append(TriageSuggestion(
                 fileID: r.id,
                 fileName: r.name,
                 currentPath: r.path,
                 category: r.category,
                 suggestedFolder: folder,
                 reason: reason
-            )
+            ))
+            if suggestions.count >= limit { break }
         }
+        return suggestions
     }
 
     /// Surfaces essential documents (IDs, tax returns, bank proofs, credentials, travel, contracts)

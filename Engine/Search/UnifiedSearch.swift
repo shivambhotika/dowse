@@ -604,7 +604,10 @@ public struct UnifiedSearch: Sendable {
 
     /// Paged Library browser applying the selected `SmartSpace` **before** paging
     /// for both browsing (empty query) and full-library search.
-    public func browseLibrary(space: SmartSpace, query: String, offset: Int, limit: Int) async throws -> (hits: [Hit], hasMore: Bool) {
+    public func browseLibrary(space: SmartSpace, query: String, offset: Int, limit: Int, fileIDs: Set<String>? = nil) async throws -> (hits: [Hit], hasMore: Bool) {
+        if let fileIDs, fileIDs.isEmpty {
+            return ([], false)
+        }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             var parsed = QueryFilterParser.parse(trimmed)
@@ -621,14 +624,62 @@ public struct UnifiedSearch: Sendable {
             }
             let outcome = try await search(parsed: parsed, limit: max(limit + offset + 1, 200))
             var filtered = outcome.hits.filter { hit in
-                space.matches(fileName: hit.fileName, ext: hit.ext, previewText: hit.snippet, modifiedAt: hit.modifiedAt)
+                if let fileIDs, !fileIDs.contains(hit.fileID) { return false }
+                return space.matches(fileName: hit.fileName, ext: hit.ext, previewText: hit.snippet, modifiedAt: hit.modifiedAt)
             }
-            // The ranked search only knows about one file type, so a space with several types or
-            // keywords is filtered after its limit and can miss files. Top it up straight from SQL.
-            if space.extensions.count > 1 || !space.keywords.isEmpty {
+            // The ranked search only knows about one file type and no collection scope, so top up
+            // straight from SQL when filtering by collection, multiple types, or keywords.
+            if fileIDs != nil || space.extensions.count > 1 || !space.keywords.isEmpty {
                 let direct = await searchWithSpaceSQL(space: space, parsed: parsed, limit: offset + limit + 1)
+                let scoped = fileIDs.map { allowed in direct.filter { allowed.contains($0.fileID) } } ?? direct
                 let known = Set(filtered.map(\.fileID))
-                filtered += direct.filter { !known.contains($0.fileID) }
+                filtered += scoped.filter { !known.contains($0.fileID) }
+                // If a collection member didn't appear in searchWithSpaceSQL's global limit,
+                // query it directly inside the collection's IDs.
+                if let fileIDs, filtered.count < offset + limit + 1 {
+                    let allowedJSON = (try? JSONEncoder().encode(fileIDs.sorted())).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
+                    let term = parsed.freeText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let directCollection: [Hit] = (try? await database.queue.read { db in
+                        try Row.fetchAll(db, sql: """
+                            SELECT f.id, f.file_name, f.current_path, COALESCE(f.file_extension, '') AS ext,
+                                   f.byte_size, f.modified_at, f.is_icloud_offloaded,
+                                   COALESCE((SELECT category FROM file_entities e WHERE e.file_id = f.id LIMIT 1), 'other') AS category,
+                                   (SELECT substr(text_content, 1, 220) FROM chunks c WHERE c.file_id = f.id LIMIT 1) AS preview_text
+                            FROM files f
+                            WHERE f.is_deleted = 0
+                              AND f.id IN (SELECT value FROM json_each(?))
+                              AND (
+                                  ? = ''
+                                  OR instr(lower(f.file_name), lower(?)) > 0
+                                  OR EXISTS (SELECT 1 FROM chunks c WHERE c.file_id = f.id AND instr(lower(c.text_content), lower(?)) > 0)
+                              )
+                            ORDER BY f.modified_at DESC
+                            LIMIT ?
+                            """, arguments: [allowedJSON, term, term, term, offset + limit + 1]).map { row in
+                            Hit(
+                                fileID: row["id"],
+                                chunkID: row["id"],
+                                fileName: row["file_name"],
+                                path: row["current_path"],
+                                ext: (row["ext"] as String).lowercased(),
+                                byteSize: (row["byte_size"] as Int64?) ?? 0,
+                                modifiedAt: (row["modified_at"] as Double?) ?? 0,
+                                snippet: (row["preview_text"] as String?) ?? "",
+                                pageNumber: nil,
+                                lineStart: nil,
+                                mediaTimestampMs: nil,
+                                matchKind: "name",
+                                score: 90,
+                                isICloudOffloaded: ((row["is_icloud_offloaded"] as Int64?) ?? 0) != 0,
+                                category: (row["category"] as String?) ?? "other",
+                                matchedConcepts: [],
+                                matchRanges: []
+                            )
+                        }
+                    }) ?? []
+                    let seen = Set(filtered.map(\.fileID))
+                    filtered += directCollection.filter { !seen.contains($0.fileID) }
+                }
             }
             let start = min(max(0, offset), filtered.count)
             let end = min(start + limit, filtered.count)
@@ -637,6 +688,11 @@ public struct UnifiedSearch: Sendable {
 
         var clauses = ["f.is_deleted = 0"]
         var args: StatementArguments = []
+        if let fileIDs {
+            let allowedJSON = (try? JSONEncoder().encode(fileIDs.sorted())).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
+            clauses.append("f.id IN (SELECT value FROM json_each(?))")
+            args += [allowedJSON]
+        }
         if let maxAgeDays = space.maxAgeDays {
             let cutoff = Date().timeIntervalSince1970 - Double(maxAgeDays) * 86_400
             clauses.append("f.modified_at >= ?")

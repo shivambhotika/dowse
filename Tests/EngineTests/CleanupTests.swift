@@ -8,11 +8,12 @@ struct CleanupTests {
     private func insertFile(_ database: BrainDatabase, id: String, name: String, ext: String, size: Int64 = 1000, sha: String? = nil, modifiedAt: TimeInterval? = nil) throws {
         let now = Date().timeIntervalSince1970
         let modified = modifiedAt ?? now
+        let created = modifiedAt ?? (now - 10 * 86_400)
         let path = "/tmp/\(name)"
         try database.write { db in
             try db.execute(literal: """
                 INSERT INTO files (id, file_inode, volume_uuid, current_path, file_name, file_extension, byte_size, created_at, modified_at, sha256, is_deleted)
-                VALUES (\(id), 1, 'vol', \(path), \(name), \(ext), \(size), \(now), \(modified), \(sha), 0)
+                VALUES (\(id), 1, 'vol', \(path), \(name), \(ext), \(size), \(created), \(modified), \(sha), 0)
                 """)
         }
     }
