@@ -3,9 +3,17 @@ package com.dowsemac.companion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.net.HttpURLConnection
+import java.io.File
 import java.net.URL
 import java.net.URLEncoder
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
 
 data class SearchHit(
     val fileID: String,
@@ -39,36 +47,120 @@ data class AskAnswer(
     val latencyMs: Int
 )
 
+class CompanionException(message: String, val code: Int = 0) : Exception(message)
+
 /**
- * HTTP client for Dowse's local companion server (`dowse-server`) over Tailscale
- * (`100.x.y.z:7842`) or home Wi-Fi. Zero cloud, 30-day Bearer token.
+ * Pinned HTTPS client for Dowse's local companion server (`dowse-server`).
+ * Zero cloud, SHA-256 certificate pinning, Authorization header only (never `?token=` in URLs).
  */
 class DowseApiClient(
-    var serverUrl: String,
-    var token: String? = null
+    var serverUrl: String = "",
+    var token: String? = null,
+    var pinnedFingerprint: String? = null
 ) {
-    private fun baseUrl(): String = serverUrl.trim().trimEnd('/')
+    private fun baseUrl(): String {
+        val raw = serverUrl.trim().trimEnd('/')
+        if (raw.isEmpty()) return ""
+        return if (raw.contains("://")) raw else "https://$raw"
+    }
 
-    suspend fun pair(code: String): Pair<String, String> = withContext(Dispatchers.IO) {
-        val conn = URL("${baseUrl()}/api/pair").openConnection() as HttpURLConnection
+    private fun sha256Hex(cert: X509Certificate): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun makePinnedSSLContext(expectedFp: String): SSLContext {
+        val normalized = expectedFp.lowercase().filter { it.isDigit() || it in 'a'..'f' }
+        val tm = arrayOf<TrustManager>(object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                val leaf = chain?.firstOrNull() ?: throw CertificateException("No server certificate")
+                val actual = sha256Hex(leaf)
+                if (actual != normalized) {
+                    throw CertificateException("Certificate fingerprint mismatch")
+                }
+            }
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        })
+        return SSLContext.getInstance("TLS").apply { init(null, tm, SecureRandom()) }
+    }
+
+    private fun openPinned(urlString: String, fp: String = pinnedFingerprint.orEmpty()): HttpsURLConnection {
+        if (!urlString.lowercase().startsWith("https://")) {
+            throw CompanionException("Use an encrypted HTTPS address.")
+        }
+        val conn = URL(urlString).openConnection() as HttpsURLConnection
+        conn.connectTimeout = 10_000
+        conn.readTimeout = 12_000
+        conn.sslSocketFactory = makePinnedSSLContext(fp).socketFactory
+        conn.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
+        return conn
+    }
+
+    /** Step 1 of manual pairing: reads ONLY the leaf certificate SHA-256 without sending a code. */
+    suspend fun fetchServerFingerprint(rawAddress: String): String = withContext(Dispatchers.IO) {
+        val base = rawAddress.trim().trimEnd('/').let { if (it.contains("://")) it else "https://$it" }
+        if (!base.lowercase().startsWith("https://")) throw CompanionException("Use an HTTPS address.")
+        var captured: String? = null
+        val tm = arrayOf<TrustManager>(object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                val leaf = chain?.firstOrNull() ?: throw CertificateException("No certificate")
+                captured = sha256Hex(leaf)
+                // Always abort handshake so no HTTP payload is ever sent unverified.
+                throw CertificateException("Probe complete")
+            }
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        })
+        val ctx = SSLContext.getInstance("TLS").apply { init(null, tm, SecureRandom()) }
+        val conn = URL("$base/api/health").openConnection() as HttpsURLConnection
+        conn.connectTimeout = 8_000
+        conn.readTimeout = 8_000
+        conn.sslSocketFactory = ctx.socketFactory
+        conn.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
+        try {
+            conn.connect()
+        } catch (_: Exception) {
+            // Expected abort after capturing fingerprint.
+        } finally {
+            conn.disconnect()
+        }
+        serverUrl = base
+        captured ?: throw CompanionException("Can't reach your Mac.")
+    }
+
+    suspend fun pair(code: String, confirmedFingerprint: String? = null): Pair<String, String> = withContext(Dispatchers.IO) {
+        val fp = (confirmedFingerprint ?: pinnedFingerprint).orEmpty()
+        if (fp.isEmpty()) throw CompanionException("Confirm your Mac's security code first.")
+        val conn = openPinned("${baseUrl()}/api/pair", fp)
         conn.requestMethod = "POST"
         conn.setRequestProperty("Content-Type", "application/json")
         conn.doOutput = true
-        val body = JSONObject().put("code", code.trim()).put("deviceName", "Dowse Android")
+        val body = JSONObject().put("code", code.filter(Char::isDigit)).put("deviceName", android.os.Build.MODEL).put("deviceType", "android")
         conn.outputStream.use { it.write(body.toString().toByteArray()) }
-        if (conn.responseCode != 200) throw IllegalStateException("Invalid pairing code")
-        val json = JSONObject(conn.inputStream.bufferedReader().readText())
+        val status = conn.responseCode
+        val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+        val text = stream?.bufferedReader()?.readText().orEmpty()
+        if (status != 200) {
+            val msg = runCatching { JSONObject(text).optString("message") }.getOrNull().takeUnless { it.isNullOrBlank() } ?: "Wrong pairing code."
+            throw CompanionException(msg, status)
+        }
+        val json = JSONObject(text)
         val newToken = json.getString("token")
         val host = json.optString("host", "Mac")
         token = newToken
+        pinnedFingerprint = json.optString("fingerprint", fp)
         Pair(newToken, host)
     }
 
     suspend fun search(query: String, kind: String = "all"): Pair<List<SearchHit>, Int> = withContext(Dispatchers.IO) {
         val q = URLEncoder.encode(query, "UTF-8")
         val k = URLEncoder.encode(kind, "UTF-8")
-        val conn = URL("${baseUrl()}/api/search?q=$q&kind=$k&limit=25").openConnection() as HttpURLConnection
+        val conn = openPinned("${baseUrl()}/api/search?q=$q&kind=$k&limit=25")
         conn.setRequestProperty("Authorization", "Bearer ${token.orEmpty()}")
+        val status = conn.responseCode
+        if (status == 401) throw CompanionException("Pair with your Mac again.", 401)
+        if (status >= 500) throw CompanionException("Your Mac returned an error.", status)
         val json = JSONObject(conn.inputStream.bufferedReader().readText())
         val latency = json.optDouble("latencyMs", 0.0).toInt()
         val arr = json.optJSONArray("results")
@@ -94,12 +186,15 @@ class DowseApiClient(
     }
 
     suspend fun ask(question: String): AskAnswer = withContext(Dispatchers.IO) {
-        val conn = URL("${baseUrl()}/api/ask").openConnection() as HttpURLConnection
+        val conn = openPinned("${baseUrl()}/api/ask")
         conn.requestMethod = "POST"
         conn.setRequestProperty("Content-Type", "application/json")
         conn.setRequestProperty("Authorization", "Bearer ${token.orEmpty()}")
         conn.doOutput = true
         conn.outputStream.use { it.write(JSONObject().put("question", question).toString().toByteArray()) }
+        val status = conn.responseCode
+        if (status == 401) throw CompanionException("Pair with your Mac again.", 401)
+        if (status >= 500) throw CompanionException("Your Mac returned an error.", status)
         val json = JSONObject(conn.inputStream.bufferedReader().readText())
         val outcome = json.optString("outcome", "abstained")
         val latency = json.optDouble("latencyMs", 0.0).toInt()
@@ -108,8 +203,7 @@ class DowseApiClient(
             val text = buildString {
                 if (sentences != null) {
                     for (i in 0 until sentences.length()) {
-                        val s = sentences.getJSONObject(i)
-                        append(s.optString("text")).append(" ")
+                        append(sentences.getJSONObject(i).optString("text")).append(" ")
                     }
                 }
             }.trim()
@@ -127,8 +221,25 @@ class DowseApiClient(
         }
     }
 
-    fun fileDownloadUrl(fileID: String, query: String = ""): String {
-        val qParam = if (query.isNotBlank()) "&q=${URLEncoder.encode(query, "UTF-8")}" else ""
-        return "${baseUrl()}/api/file?id=${URLEncoder.encode(fileID, "UTF-8")}&token=${URLEncoder.encode(token.orEmpty(), "UTF-8")}$qParam"
+    /** Downloads a file using the `Authorization` header into `destDir` (for FileProvider viewing). */
+    suspend fun downloadFile(fileID: String, fileName: String, destDir: File): File = withContext(Dispatchers.IO) {
+        val conn = openPinned("${baseUrl()}/api/file?id=${URLEncoder.encode(fileID, "UTF-8")}")
+        conn.setRequestProperty("Authorization", "Bearer ${token.orEmpty()}")
+        val status = conn.responseCode
+        if (status == 401) throw CompanionException("Pair with your Mac again.", 401)
+        if (status == 202) throw CompanionException("This file is still downloading from iCloud on your Mac.", 202)
+        if (status >= 400) throw CompanionException("This file isn't available right now.", status)
+        if (!destDir.exists()) destDir.mkdirs()
+        val safe = fileName.replace(Regex("[/\\\\:]"), "_").ifBlank { "file" }
+        val out = File(destDir, safe)
+        conn.inputStream.use { input -> out.outputStream().use { input.copyTo(it) } }
+        out
+    }
+
+    companion object {
+        fun formatShortFingerprint(fp: String): String {
+            val hex = fp.lowercase().filter { it.isDigit() || it in 'a'..'f' }.take(16)
+            return hex.chunked(4).joinToString(" ")
+        }
     }
 }

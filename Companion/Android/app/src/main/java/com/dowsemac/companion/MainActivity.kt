@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -16,145 +17,307 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.launch
+import java.io.File
 
-private val OreGold = Color(0xFFF5B84A)
+private val OreFillDark = Color(0xFFE5B84B)
+private val OreFillLight = Color(0xFFC99A2E)
+private val OreTextLight = Color(0xFF9A5B0B)
 private val OnOre = Color(0xFF1A1408)
-private val DarkCanvas = Color(0xFF0B0B0D)
-private val DarkSurface = Color(0xFF18181B)
 
 class MainActivity : ComponentActivity() {
+    private val pendingPairUri = mutableStateOf<Uri?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val prefs = getSharedPreferences("dowse", MODE_PRIVATE)
-        val initialUrl = prefs.getString("serverUrl", "http://100.x.y.z:7842") ?: "http://100.x.y.z:7842"
-        val initialToken = prefs.getString("token", null)
-        val client = DowseApiClient(initialUrl, initialToken)
+        if (intent?.action == Intent.ACTION_VIEW && intent.data?.scheme == "dowse") {
+            pendingPairUri.value = intent.data
+        }
+        val prefs = getSharedPreferences("dowse_meta", MODE_PRIVATE)
+        val secure = SecureTokenStore(this)
+        val initialUrl = prefs.getString("serverUrl", "").orEmpty()
+        val initialHost = prefs.getString("macHost", "Mac") ?: "Mac"
+        val client = DowseApiClient(
+            serverUrl = initialUrl,
+            token = secure.load("token"),
+            pinnedFingerprint = secure.load("fingerprint")
+        )
 
         setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    primary = OreGold,
+            val dark = isSystemInDarkTheme()
+            val scheme = if (dark) {
+                darkColorScheme(
+                    primary = OreFillDark,
                     onPrimary = OnOre,
-                    background = DarkCanvas,
-                    surface = DarkSurface
+                    background = Color(0xFF0B0B0D),
+                    surface = Color(0xFF18181B)
                 )
-            ) {
-                Surface(modifier = Modifier.fillMaxSize(), color = DarkCanvas) {
-                    DowseCompanionRoot(client = client, onSave = { url, tok ->
-                        prefs.edit().putString("serverUrl", url).putString("token", tok).apply()
-                    })
+            } else {
+                lightColorScheme(
+                    primary = OreFillLight,
+                    onPrimary = OnOre,
+                    background = Color(0xFFF5F5F7),
+                    surface = Color(0xFFFFFFFF)
+                )
+            }
+            val oreText = if (dark) OreFillDark else OreTextLight
+
+            MaterialTheme(colorScheme = scheme) {
+                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    DowseCompanionRoot(
+                        client = client,
+                        initialHost = initialHost,
+                        oreText = oreText,
+                        pendingUri = pendingPairUri.value,
+                        onClearPendingUri = { pendingPairUri.value = null },
+                        onPersist = { url, host, tok, fp ->
+                            prefs.edit().putString("serverUrl", url).putString("macHost", host).apply()
+                            if (tok != null) secure.save("token", tok) else secure.delete("token")
+                            if (fp != null) secure.save("fingerprint", fp) else secure.delete("fingerprint")
+                        }
+                    )
                 }
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == Intent.ACTION_VIEW && intent.data?.scheme == "dowse") {
+            pendingPairUri.value = intent.data
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DowseCompanionRoot(
+    client: DowseApiClient,
+    initialHost: String,
+    oreText: Color,
+    pendingUri: Uri?,
+    onClearPendingUri: () -> Unit,
+    onPersist: (String, String, String?, String?) -> Unit
+) {
+    var paired by remember { mutableStateOf(!client.token.isNullOrBlank()) }
+    var macHost by remember { mutableStateOf(initialHost) }
+    var selectedTab by remember { mutableStateOf(0) }
+    var showSettings by remember { mutableStateOf(false) }
+
+    if (!paired) {
+        PairingScreen(
+            client = client,
+            oreText = oreText,
+            onPaired = { host, tok, fp ->
+                macHost = host
+                onPersist(client.serverUrl, host, tok, fp)
+                paired = true
+            }
+        )
+    } else if (showSettings) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text("Settings") },
+                    navigationIcon = {
+                        TextButton(onClick = { showSettings = false }) { Text("Done") }
+                    }
+                )
+            }
+        ) { padding ->
+            Column(
+                modifier = Modifier.padding(padding).padding(20.dp).fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Connected to $macHost", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    "Your Mac's files stay on your Mac. Connections are encrypted.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = {
+                    client.token = null
+                    client.pinnedFingerprint = null
+                    onPersist("", "Mac", null, null)
+                    showSettings = false
+                    paired = false
+                }) { Text("Disconnect") }
+            }
+        }
+    } else {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text(if (selectedTab == 0) "Search" else "Ask") },
+                    actions = {
+                        TextButton(onClick = { showSettings = true }) { Text("Settings") }
+                    }
+                )
+            },
+            bottomBar = {
+                NavigationBar {
+                    NavigationBarItem(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        icon = { Text("S", fontWeight = FontWeight.Bold) },
+                        label = { Text("Search") }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        icon = { Text("?", fontWeight = FontWeight.Bold) },
+                        label = { Text("Ask") }
+                    )
+                }
+            }
+        ) { padding ->
+            Box(modifier = Modifier.padding(padding).fillMaxSize()) {
+                when (selectedTab) {
+                    0 -> SearchScreen(client, oreText)
+                    else -> AskScreen(client, oreText)
+                }
+            }
+        }
+    }
+
+    if (pendingUri != null) {
+        val name = pendingUri.getQueryParameter("name") ?: "Mac"
+        AlertDialog(
+            onDismissRequest = onClearPendingUri,
+            title = { Text("Connect to $name?") },
+            text = { Text("Open Dowse on your Mac > Settings > Phone to use the 6-digit code if needed.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onClearPendingUri()
+                }) { Text("OK") }
+            }
+        )
+    }
 }
 
 @Composable
-fun DowseCompanionRoot(client: DowseApiClient, onSave: (String, String?) -> Unit) {
-    var paired by remember { mutableStateOf(!client.token.isNullOrBlank()) }
-    var serverUrl by remember { mutableStateOf(client.serverUrl) }
-    var macHost by remember { mutableStateOf("Mac") }
+fun PairingScreen(
+    client: DowseApiClient,
+    oreText: Color,
+    onPaired: (String, String, String?) -> Unit
+) {
+    var address by remember { mutableStateOf(client.serverUrl) }
     var code by remember { mutableStateOf("") }
+    var probedFp by remember { mutableStateOf<String?>(null) }
+    var isWorking by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
-    var selectedTab by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
 
-    if (!paired) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(24.dp),
-            verticalArrangement = Arrangement.Center
-        ) {
-            Text("Connect to your Mac", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+    Column(
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text("Find anything on your Mac, from your phone.", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "Dowse on your Mac › Settings › Phone",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(20.dp))
+
+        if (probedFp != null) {
+            Text("Does this match your Mac?", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
             Text(
-                "Enter your Mac's Tailscale IP (100.x.y.z:7842) or Wi-Fi URL and the 6-digit pairing code from Dowse → Settings → Phone.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color(0xFF9A9AA2)
+                DowseApiClient.formatShortFingerprint(probedFp!!),
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.titleLarge,
+                color = oreText
             )
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = {
+                    scope.launch {
+                        isWorking = true
+                        errorText = null
+                        try {
+                            val (tok, host) = client.pair(code, probedFp)
+                            onPaired(host, tok, client.pinnedFingerprint)
+                        } catch (e: Exception) {
+                            errorText = e.message ?: "Couldn't pair."
+                            probedFp = null
+                        }
+                        isWorking = false
+                    }
+                },
+                enabled = !isWorking,
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) { Text(if (isWorking) "Connecting…" else "Yes, It Matches") }
+            TextButton(onClick = { probedFp = null }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
+        } else {
             OutlinedTextField(
-                value = serverUrl,
-                onValueChange = { serverUrl = it },
-                label = { Text("Tailscale / Wi-Fi URL") },
+                value = address,
+                onValueChange = { address = it },
+                label = { Text("Mac address (e.g. 192.168.1.10:7842)") },
+                singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(12.dp))
             OutlinedTextField(
                 value = code,
                 onValueChange = { code = it },
-                label = { Text("6-digit pairing code") },
+                label = { Text("6-digit code") },
+                singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
             if (errorText != null) {
                 Spacer(Modifier.height(8.dp))
-                Text(errorText!!, color = Color.Red, style = MaterialTheme.typography.bodySmall)
+                Text(errorText!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
             Spacer(Modifier.height(16.dp))
             Button(
                 onClick = {
                     scope.launch {
+                        isWorking = true
+                        errorText = null
                         try {
-                            client.serverUrl = serverUrl
-                            val (tok, host) = client.pair(code)
-                            macHost = host
-                            onSave(serverUrl, tok)
-                            paired = true
-                            errorText = null
+                            probedFp = client.fetchServerFingerprint(address)
                         } catch (e: Exception) {
-                            errorText = "Couldn't pair. Check Tailscale/Wi-Fi, URL, and code."
+                            errorText = e.message ?: "Can't reach your Mac."
                         }
+                        isWorking = false
                     }
                 },
+                enabled = !isWorking && address.isNotBlank() && code.filter(Char::isDigit).length >= 6,
                 modifier = Modifier.fillMaxWidth().height(48.dp)
-            ) {
-                Text("Pair Mac", fontWeight = FontWeight.SemiBold)
-            }
-        }
-    } else {
-        Column(modifier = Modifier.fillMaxSize()) {
-            TabRow(selectedTabIndex = selectedTab) {
-                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Search") })
-                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Ask") })
-                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Connection") })
-            }
-            when (selectedTab) {
-                0 -> SearchScreen(client)
-                1 -> AskScreen(client)
-                2 -> ConnectionScreen(macHost, serverUrl) {
-                    client.token = null
-                    onSave(serverUrl, null)
-                    paired = false
-                }
-            }
+            ) { Text(if (isWorking) "Checking Mac…" else "Continue") }
         }
     }
 }
 
 @Composable
-fun SearchScreen(client: DowseApiClient) {
+fun SearchScreen(client: DowseApiClient, oreText: Color) {
     var query by remember { mutableStateOf("") }
     var kind by remember { mutableStateOf("all") }
     var hits by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
-    var status by remember { mutableStateOf("Ready · Tailscale / Wi-Fi") }
+    var status by remember { mutableStateOf<String?>(null) }
+    var downloadingId by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val kinds = listOf("all" to "All", "pdf" to "PDFs", "doc" to "Docs", "img" to "Images", "code" to "Code")
 
-    // Live debounced search as you type (no Go button needed).
     LaunchedEffect(query, kind) {
         val q = query.trim()
         if (q.isEmpty()) {
             hits = emptyList()
-            status = "Ready · Tailscale / Wi-Fi"
+            status = null
             return@LaunchedEffect
         }
         kotlinx.coroutines.delay(160)
         try {
-            val (results, ms) = client.search(q, kind)
+            val (results, _) = client.search(q, kind)
             hits = results
-            status = "${results.size} matches · ${ms} ms"
-        } catch (_: Exception) {
-            status = "Mac unreachable (check Tailscale)"
+            status = if (results.isEmpty()) "No matches for “$q”." else null
+        } catch (e: Exception) {
+            status = e.message ?: "Can't reach your Mac."
         }
     }
 
@@ -162,49 +325,63 @@ fun SearchScreen(client: DowseApiClient) {
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("Search your Mac's files…") },
+            placeholder = { Text("Search your Mac…") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(Modifier.height(8.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             kinds.forEach { (id, label) ->
-                FilterChip(
-                    selected = kind == id,
-                    onClick = { kind = id },
-                    label = { Text(label) }
-                )
+                FilterChip(selected = kind == id, onClick = { kind = id }, label = { Text(label) })
             }
         }
-        Spacer(Modifier.height(6.dp))
-        Text(status, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, color = Color(0xFF9A9AA2))
+        if (status != null) {
+            Spacer(Modifier.height(6.dp))
+            Text(status!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         Spacer(Modifier.height(8.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(hits, key = { it.fileID }) { hit ->
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = DarkSurface)
-                ) {
+                Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text(hit.fileName, fontWeight = FontWeight.SemiBold)
-                        val metaBadges = listOfNotNull(
-                            hit.categoryLabel,
-                            if (hit.isICloudOffloaded) "iCloud" else null,
-                            hit.ext.uppercase().takeIf { it.isNotBlank() }
+                        val meta = listOfNotNull(
+                            hit.pageNumber?.let { "Page $it" },
+                            if (hit.isICloudOffloaded) "In iCloud" else null,
+                            hit.categoryLabel
                         ).joinToString(" · ")
-                        if (metaBadges.isNotBlank()) {
+                        if (meta.isNotBlank()) {
                             Spacer(Modifier.height(2.dp))
-                            Text(metaBadges, color = OreGold, style = MaterialTheme.typography.labelSmall)
+                            Text(meta, color = oreText, style = MaterialTheme.typography.labelSmall)
                         }
                         if (hit.snippet.isNotBlank()) {
                             Spacer(Modifier.height(4.dp))
-                            Text(hit.snippet, style = MaterialTheme.typography.bodySmall, color = Color(0xFF9A9AA2), maxLines = 2)
+                            Text(hit.snippet, style = MaterialTheme.typography.bodySmall, maxLines = 2)
                         }
                         Spacer(Modifier.height(6.dp))
-                        TextButton(onClick = {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(client.fileDownloadUrl(hit.fileID, query)))
-                            context.startActivity(intent)
-                        }) { Text(if (hit.isICloudOffloaded) "Fetch from iCloud" else "Open / Download") }
+                        TextButton(
+                            enabled = downloadingId == null,
+                            onClick = {
+                                scope.launch {
+                                    downloadingId = hit.fileID
+                                    try {
+                                        val dir = File(context.cacheDir, "downloads")
+                                        val file = client.downloadFile(hit.fileID, hit.fileName, dir)
+                                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                                            setDataAndType(uri, context.contentResolver.getType(uri) ?: "*/*")
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(Intent.createChooser(intent, hit.fileName))
+                                    } catch (e: Exception) {
+                                        status = e.message ?: "Couldn't open file."
+                                    }
+                                    downloadingId = null
+                                }
+                            }
+                        ) {
+                            Text(if (downloadingId == hit.fileID) "Downloading…" else "Open")
+                        }
                     }
                 }
             }
@@ -213,56 +390,49 @@ fun SearchScreen(client: DowseApiClient) {
 }
 
 @Composable
-fun AskScreen(client: DowseApiClient) {
+fun AskScreen(client: DowseApiClient, oreText: Color) {
     var question by remember { mutableStateOf("") }
     var answer by remember { mutableStateOf<AskAnswer?>(null) }
+    var isAsking by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+        answer?.let { ans ->
+            Card(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(ans.text, style = MaterialTheme.typography.bodyLarge)
+                    if (ans.sources.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        ans.sources.forEach { src ->
+                            Text(src, color = oreText, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.weight(1f))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = question,
                 onValueChange = { question = it },
-                placeholder = { Text("Ask across your Mac's files…") },
+                placeholder = { Text("Ask about your files…") },
                 modifier = Modifier.weight(1f)
             )
             Button(
+                enabled = !isAsking && question.isNotBlank(),
                 onClick = {
                     scope.launch {
-                        answer = try { client.ask(question) } catch (_: Exception) {
-                            AskAnswer("error", "Mac unreachable (check Tailscale).", emptyList(), 0)
+                        isAsking = true
+                        answer = try {
+                            client.ask(question)
+                        } catch (e: Exception) {
+                            AskAnswer("error", e.message ?: "Can't reach your Mac.", emptyList(), 0)
                         }
+                        isAsking = false
                     }
                 },
                 modifier = Modifier.height(56.dp)
-            ) { Text("Ask") }
+            ) { Text(if (isAsking) "…" else "Ask") }
         }
-        Spacer(Modifier.height(16.dp))
-        answer?.let { ans ->
-            Card(colors = CardDefaults.cardColors(containerColor = DarkSurface), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(ans.text, style = MaterialTheme.typography.bodyLarge)
-                    Spacer(Modifier.height(8.dp))
-                    Text("${ans.latencyMs} ms · No source, no answer", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, color = Color(0xFF9A9AA2))
-                    if (ans.sources.isNotEmpty()) {
-                        Spacer(Modifier.height(10.dp))
-                        ans.sources.forEach { src ->
-                            Text(src, color = OreGold, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun ConnectionScreen(host: String, url: String, onDisconnect: () -> Unit) {
-    Column(modifier = Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Connected to $host", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text(url, fontFamily = FontFamily.Monospace, color = Color(0xFF9A9AA2))
-        Text("Direct Tailscale or Wi-Fi connection. Zero cloud, read-only access.", style = MaterialTheme.typography.bodyMedium, color = Color(0xFF9A9AA2))
-        Spacer(Modifier.height(12.dp))
-        OutlinedButton(onClick = onDisconnect) { Text("Disconnect / Unpair") }
     }
 }
