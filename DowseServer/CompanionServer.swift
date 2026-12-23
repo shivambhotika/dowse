@@ -17,6 +17,7 @@ final class CompanionServer: @unchecked Sendable {
     private let askEngine: AskEngine
     private let port: UInt16
     private let supportDir: URL
+    private let inboxDir: URL
     private let serverID: String
     private let tlsIdentity: TLSIdentity
     private let pairingManager: PairingManager
@@ -31,12 +32,14 @@ final class CompanionServer: @unchecked Sendable {
     init(
         database: BrainDatabase,
         supportDir: URL,
+        inboxDir: URL,
         port: UInt16,
         tlsIdentity: TLSIdentity,
         managed: Bool
     ) {
         self.database = database
         self.supportDir = supportDir
+        self.inboxDir = inboxDir
         self.port = port
         self.tlsIdentity = tlsIdentity
         self.managed = managed
@@ -454,6 +457,57 @@ final class CompanionServer: @unchecked Sendable {
             }
             let ticket = sessionStore.issueFileTicket(fileID: fileID)
             sendJSON(connection, object: ["ticket": ticket.ticket, "expiresAt": ticket.expiresAt])
+
+        case ("POST", "/api/upload"):
+            let rawID = (queryItems.first(where: { $0.name == "id" })?.value ?? UUID().uuidString)
+                .filter { $0.isLetter || $0.isNumber || $0 == "-" }
+            let uploadID = rawID.isEmpty ? UUID().uuidString : String(rawID.prefix(36))
+            let rawName = (queryItems.first(where: { $0.name == "name" })?.value ?? "shared-file.bin")
+            let cleaned = (rawName as NSString).lastPathComponent
+                .replacingOccurrences(of: "..", with: "_")
+                .replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: ":", with: "_")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let safeName = cleaned.isEmpty ? "shared-file.bin" : String(cleaned.prefix(120))
+            let ledgerURL = supportDir.appendingPathComponent("uploads.json")
+            var seen: [String: String] = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: ledgerURL))) ?? [:]
+            if let existing = seen[uploadID] {
+                sendJSON(connection, object: ["ok": true, "id": uploadID, "fileName": existing, "duplicate": true])
+                return
+            }
+            if req.body.count > HTTPRequestParser.maxUploadBodyBytes {
+                sendJSON(connection, status: "413 Payload Too Large", object: ["error": "File exceeds 100 MB limit."])
+                return
+            }
+            do {
+                try FileManager.default.createDirectory(at: inboxDir, withIntermediateDirectories: true)
+                var destURL = inboxDir.appendingPathComponent(safeName)
+                if FileManager.default.fileExists(atPath: destURL.path) {
+                    let stem = (safeName as NSString).deletingPathExtension
+                    let ext = (safeName as NSString).pathExtension
+                    let suffix = String(uploadID.prefix(8))
+                    let uniqueName = ext.isEmpty ? "\(stem)-\(suffix)" : "\(stem)-\(suffix).\(ext)"
+                    destURL = inboxDir.appendingPathComponent(uniqueName)
+                }
+                let tempURL = supportDir.appendingPathComponent("upload-\(UUID().uuidString).tmp")
+                try req.body.write(to: tempURL, options: .atomic)
+                defer { try? FileManager.default.removeItem(at: tempURL) }
+                try FileManager.default.moveItem(at: tempURL, to: destURL)
+                seen[uploadID] = destURL.lastPathComponent
+                if let encoded = try? JSONEncoder().encode(seen) {
+                    try? encoded.write(to: ledgerURL, options: .atomic)
+                }
+                let coordinator = IndexingCoordinator(
+                    database: database,
+                    identityStore: FileIdentityStore(database: database),
+                    throttleProbe: ThrottleProbe.system(),
+                    exclusions: ExclusionRules(directoryNames: [])
+                )
+                _ = try? coordinator.indexSingleFile(at: destURL)
+                sendJSON(connection, object: ["ok": true, "id": uploadID, "fileName": destURL.lastPathComponent, "duplicate": false])
+            } catch {
+                sendJSON(connection, status: "500 Internal Server Error", object: ["error": error.localizedDescription])
+            }
 
         case ("POST", "/api/capture"):
             guard let obj = try? JSONSerialization.jsonObject(with: req.body) as? [String: Any] else {
@@ -874,12 +928,19 @@ struct DowseServerMain {
             port = 7842
         }
         let managed = args.contains("--managed")
+        let inboxDir: URL
+        if let idx = args.firstIndex(of: "--inbox-dir"), idx + 1 < args.count {
+            inboxDir = URL(fileURLWithPath: args[idx + 1], isDirectory: true)
+        } else {
+            inboxDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Documents/Dowse Inbox", isDirectory: true)
+        }
 
         let tlsIdentity = try TLSIdentity.loadOrCreate(in: supportDir)
         let database = try BrainDatabase(path: dbPath)
         let server = CompanionServer(
             database: database,
             supportDir: supportDir,
+            inboxDir: inboxDir,
             port: port,
             tlsIdentity: tlsIdentity,
             managed: managed
