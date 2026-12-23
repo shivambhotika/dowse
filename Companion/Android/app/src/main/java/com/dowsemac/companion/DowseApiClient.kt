@@ -40,11 +40,27 @@ data class SearchHit(
         }
 }
 
+data class AskSourceItem(
+    val index: Int,
+    val fileName: String,
+    val path: String,
+    val pageNumber: Int?,
+    val passage: String
+)
+
 data class AskAnswer(
     val outcome: String,
     val text: String,
-    val sources: List<String>,
-    val latencyMs: Int
+    val sources: List<AskSourceItem>,
+    val closestFiles: List<String> = emptyList(),
+    val latencyMs: Int = 0
+)
+
+data class ComingUpItem(
+    val fileID: String,
+    val fileName: String,
+    val kind: String,
+    val date: String
 )
 
 class CompanionException(message: String, val code: Int = 0) : Exception(message)
@@ -155,11 +171,68 @@ class DowseApiClient(
                 token = newToken
                 pinnedFingerprint = json.optString("fingerprint", fingerprint)
                 return@withContext Pair(newToken, host)
-            } catch (e: Exception) {
+            } catch (e: CompanionException) {
+                // Stop trying other addresses when the Mac rejected the code/secret.
+                if (e.code in listOf(400, 401, 403, 429)) throw e
                 lastError = e
+            } catch (_: Exception) {
+                lastError = CompanionException(UNREACHABLE_MESSAGE)
             }
         }
         throw lastError
+    }
+
+    suspend fun recent(kind: String = "all"): List<SearchHit> = withContext(Dispatchers.IO) {
+        val k = URLEncoder.encode(kind, "UTF-8")
+        val conn = openPinned("${baseUrl()}/api/recent?kind=$k&limit=30")
+        conn.setRequestProperty("Authorization", "Bearer ${token.orEmpty()}")
+        val status = conn.responseCode
+        if (status == 401) throw CompanionException("Pair with your Mac again.", 401)
+        if (status >= 500) throw CompanionException("Your Mac returned an error.", status)
+        val json = JSONObject(conn.inputStream.bufferedReader().readText())
+        val arr = json.optJSONArray("files")
+        val out = mutableListOf<SearchHit>()
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                out.add(
+                    SearchHit(
+                        fileID = obj.optString("fileID"),
+                        fileName = obj.optString("fileName"),
+                        path = obj.optString("path"),
+                        ext = obj.optString("ext"),
+                        snippet = "",
+                        pageNumber = null,
+                        category = "other",
+                        isICloudOffloaded = false
+                    )
+                )
+            }
+        }
+        out
+    }
+
+    suspend fun comingUp(): List<ComingUpItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = openPinned("${baseUrl()}/api/proactive")
+            conn.setRequestProperty("Authorization", "Bearer ${token.orEmpty()}")
+            if (conn.responseCode != 200) return@withContext emptyList<ComingUpItem>()
+            val json = JSONObject(conn.inputStream.bufferedReader().readText())
+            val radar = json.optJSONArray("radar") ?: return@withContext emptyList<ComingUpItem>()
+            val out = mutableListOf<ComingUpItem>()
+            for (i in 0 until minOf(3, radar.length())) {
+                val row = radar.getJSONObject(i)
+                out.add(
+                    ComingUpItem(
+                        fileID = row.optString("fileID"),
+                        fileName = row.optString("fileName"),
+                        kind = row.optString("category", "Date"),
+                        date = row.optString("printedDate", "")
+                    )
+                )
+            }
+            out
+        }.getOrDefault(emptyList())
     }
 
     suspend fun pair(code: String, confirmedFingerprint: String? = null): Pair<String, String> = withContext(Dispatchers.IO) {
@@ -241,16 +314,31 @@ class DowseApiClient(
                 }
             }.trim()
             val sourcesArr = json.optJSONArray("sources")
-            val sources = mutableListOf<String>()
+            val sources = mutableListOf<AskSourceItem>()
             if (sourcesArr != null) {
                 for (i in 0 until sourcesArr.length()) {
                     val src = sourcesArr.getJSONObject(i)
-                    sources.add("[${src.optInt("index")}] ${src.optString("fileName")}")
+                    sources.add(
+                        AskSourceItem(
+                            index = src.optInt("index"),
+                            fileName = src.optString("fileName"),
+                            path = src.optString("path"),
+                            pageNumber = if (src.isNull("pageNumber")) null else src.optInt("pageNumber"),
+                            passage = src.optString("passage", "")
+                        )
+                    )
                 }
             }
-            AskAnswer(outcome, text, sources, latency)
+            AskAnswer(outcome, text, sources, emptyList(), latency)
         } else {
-            AskAnswer(outcome, "I couldn't find that in your Mac's files.", emptyList(), latency)
+            val closestArr = json.optJSONArray("closestFiles")
+            val closest = mutableListOf<String>()
+            if (closestArr != null) {
+                for (i in 0 until closestArr.length()) {
+                    closest.add(closestArr.optString(i))
+                }
+            }
+            AskAnswer(outcome, "I couldn't find that in your Mac's files.", emptyList(), closest, latency)
         }
     }
 
@@ -270,6 +358,13 @@ class DowseApiClient(
     }
 
     companion object {
+        const val UNREACHABLE_MESSAGE = "Can't reach your Mac. Make sure both devices are on the same Wi-Fi."
+
+        fun friendlyError(e: Exception): String = when (e) {
+            is CompanionException -> e.message ?: UNREACHABLE_MESSAGE
+            else -> UNREACHABLE_MESSAGE
+        }
+
         fun formatShortFingerprint(fp: String): String {
             val hex = fp.lowercase().filter { it.isDigit() || it in 'a'..'f' }.take(16)
             return hex.chunked(4).joinToString(" ")
