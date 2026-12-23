@@ -11,6 +11,7 @@ public struct CompiledRule: Codable, Identifiable, Equatable, Sendable {
     public var sourceFolderContains: String?
     public var fileExtension: String?
     public var nameOrTextContains: String?
+    public var docCategory: String?
     public var destinationPath: String
     public var enabled: Bool
     public var lastRunAt: TimeInterval?
@@ -22,6 +23,7 @@ public struct CompiledRule: Codable, Identifiable, Equatable, Sendable {
         sourceFolderContains: String? = nil,
         fileExtension: String? = nil,
         nameOrTextContains: String? = nil,
+        docCategory: String? = nil,
         destinationPath: String,
         enabled: Bool = true,
         lastRunAt: TimeInterval? = nil,
@@ -32,6 +34,7 @@ public struct CompiledRule: Codable, Identifiable, Equatable, Sendable {
         self.sourceFolderContains = sourceFolderContains
         self.fileExtension = fileExtension
         self.nameOrTextContains = nameOrTextContains
+        self.docCategory = docCategory
         self.destinationPath = destinationPath
         self.enabled = enabled
         self.lastRunAt = lastRunAt

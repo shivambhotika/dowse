@@ -219,10 +219,31 @@ public struct RuleSuggestion: Equatable, Sendable {
     public let signature: String
     public let fileExtension: String
     public let sharedKeyword: String?
+    public let docCategory: String?
     public let sourceFolder: String?
     public let destinationFolder: String
     public let matchCount: Int
     public let reason: String
+
+    public init(
+        signature: String,
+        fileExtension: String,
+        sharedKeyword: String?,
+        docCategory: String? = nil,
+        sourceFolder: String?,
+        destinationFolder: String,
+        matchCount: Int,
+        reason: String
+    ) {
+        self.signature = signature
+        self.fileExtension = fileExtension
+        self.sharedKeyword = sharedKeyword
+        self.docCategory = docCategory
+        self.sourceFolder = sourceFolder
+        self.destinationFolder = destinationFolder
+        self.matchCount = matchCount
+        self.reason = reason
+    }
 }
 
 public struct RuleSuggestionEngine: Sendable {
@@ -333,6 +354,7 @@ public struct RuleSuggestionEngine: Sendable {
 
         struct GroupAgg {
             let ext: String
+            let docCategory: String?
             let labelNoun: String?
             let folder: String
             var fileNames: [String]
@@ -347,19 +369,22 @@ public struct RuleSuggestionEngine: Sendable {
             let ext = (move.fileName as NSString).pathExtension.lowercased()
             guard !ext.isEmpty else { continue }
             let groupKey: String
+            let groupCat: String?
             let labelNoun: String?
             if let cat = move.docCategory, !cat.isEmpty {
                 groupKey = "cat:\(cat)"
+                groupCat = cat
                 labelNoun = Self.friendlyCategoryNoun(cat)
             } else if let kw = Self.meaningfulKeyword(from: move.fileName) {
                 groupKey = "kw:\(kw)"
+                groupCat = nil
                 labelNoun = "\(kw)s"
             } else {
                 continue
             }
             let sig = "\(ext)|\(groupKey)|\(folder)"
             guard !dismissed.contains(sig) else { continue }
-            var agg = groups[sig] ?? GroupAgg(ext: ext, labelNoun: labelNoun, folder: folder, fileNames: [], sourceFolderCounts: [:])
+            var agg = groups[sig] ?? GroupAgg(ext: ext, docCategory: groupCat, labelNoun: labelNoun, folder: folder, fileNames: [], sourceFolderCounts: [:])
             agg.fileNames.append(move.fileName)
             if let src = move.sourcePath {
                 let srcFolder = (src as NSString).deletingLastPathComponent
@@ -391,10 +416,13 @@ public struct RuleSuggestionEngine: Sendable {
         let topSourceFolder = best.value.sourceFolderCounts.max(by: {
             $0.value != $1.value ? $0.value < $1.value : $0.key > $1.key
         })?.key
+        // Never suggest an unconstrained rule without either a shared keyword OR a doc category.
+        guard sharedKeyword != nil || best.value.docCategory != nil else { return nil }
         return RuleSuggestion(
             signature: best.key,
             fileExtension: best.value.ext,
             sharedKeyword: sharedKeyword,
+            docCategory: best.value.docCategory,
             sourceFolder: topSourceFolder,
             destinationFolder: best.value.folder,
             matchCount: best.value.fileNames.count,
@@ -419,7 +447,8 @@ public struct RuleSuggestionEngine: Sendable {
         _ = try? database.write { db in
             try db.execute(sql: "INSERT OR REPLACE INTO suggested_rule_dismissals (signature, reason, dismissed_at) VALUES (?, ?, ?)", arguments: [signature, reason, nowTs])
         }
-        if reason == "not_now" {
+        // Both "Not Now" and "Don't Suggest Again" enforce at least a 24h wait before showing another suggestion.
+        if reason == "not_now" || reason == "dont_suggest" {
             try? database.setSetting(String(nowTs + 86_400), forKey: Self.notNowUntilKey)
         }
     }
@@ -428,6 +457,47 @@ public struct RuleSuggestionEngine: Sendable {
         _ = try? database.write { db in
             try db.execute(sql: "DELETE FROM suggested_rule_dismissals")
             try db.execute(sql: "DELETE FROM settings WHERE key = ?", arguments: [Self.notNowUntilKey])
+        }
+    }
+}
+
+/// Persists the onboarding folder selection across app restarts (path, ticked, skipped, custom folders).
+public struct OnboardingFolderSnapshot: Codable, Equatable, Sendable {
+    public let name: String
+    public let path: String
+    public var isIncluded: Bool
+    public var isSkipped: Bool
+
+    public init(name: String, path: String, isIncluded: Bool, isSkipped: Bool) {
+        self.name = name
+        self.path = path
+        self.isIncluded = isIncluded
+        self.isSkipped = isSkipped
+    }
+}
+
+public enum OnboardingStateStore {
+    public static let foldersKey = "firstRunFoldersJSON"
+    public static let stepKey = "firstRunStep"
+
+    public static func save(step: Int, folders: [OnboardingFolderSnapshot], database: BrainDatabase) {
+        try? database.setSetting(String(step), forKey: stepKey)
+        if let data = try? JSONEncoder().encode(folders) {
+            try? database.setSetting(String(decoding: data, as: UTF8.self), forKey: foldersKey)
+        }
+    }
+
+    public static func loadFolders(database: BrainDatabase) -> [OnboardingFolderSnapshot]? {
+        guard let raw = try? database.setting(forKey: foldersKey),
+              let data = raw.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([OnboardingFolderSnapshot].self, from: data),
+              !decoded.isEmpty else { return nil }
+        return decoded
+    }
+
+    public static func clear(database: BrainDatabase) {
+        _ = try? database.write { db in
+            try db.execute(sql: "DELETE FROM settings WHERE key IN (?, ?)", arguments: [foldersKey, stepKey])
         }
     }
 }

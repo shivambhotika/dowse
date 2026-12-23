@@ -1,54 +1,33 @@
-# Dowse Round 4 — Part 1 Review Fixes & Part 2 Report
+# Dowse Round 4 — Part 2 Review Fixes Report
 
 Branch: `round-2`
-- **Part 1 review fixes commit:** `ba7cabf` (`Round 4 (Part 1 review fixes): shelf rename/drag/multi-select, daily rule snooze, nil file_id lookup, real source folder, grid missing, added_at migration, HybridSearch batching, setup Cancel`)
-- **Part 2 commit:** committed separately right after this report update.
+Scope: Fixed the 16 Part 2 review items only. Did **not** start Part 3.
 
-## 1. Not finished / not checked
+## Not checked in the app
+- This shell lacks interactive GUI clicking / Screen Recording permission, so none of the UI flows were clicked or screenshotted inside a running app window. Every UI-only item below is marked **not checked in the app** rather than done. Logic covered by Swift tests is verified below.
 
-- **Real window screenshots (`screencapture` after clicking through `/tmp/DowseTest.app`):** Not captured in this session. The signed temporary app `/tmp/DowseTest.app` (`com.dowse.test-round4`) launched cleanly with `--storage-root /tmp/dowse-r4-test-data`, but starts as a menu-bar accessory with `0` open windows until activated from the menu bar or `⌥Space`, and this shell lacks interactive GUI / Screen Recording access to drive clicks and capture real windows for all 5 setup steps, denied/skipped folders, Inbox pairing sheet, and a date opened at the right page in dark & light.
-- **Notifications permission & delivery (`2.2`):** Notifications are off by default and no document names are posted anywhere; interactive macOS notification center settings toggle was not added in this pass.
-- **Live press-the-shortcut listener (`2.1` step 3):** Step 3 registers the chosen shortcut and lets the user confirm with **Test Shortcut** (green `"Shortcut worked"` badge) or switch shortcuts; automatic global hotkey interception inside the modal sheet itself is not yet wired.
-- **Auto-close pairing sheet on real phone (`2.3`):** Verified in code (`onChange(of: state.companionServer.justConnectedDeviceName)` closes the sheet, and `onDismiss` calls `cancelPairing()`), not tested with a physical iPhone in this run.
+## Summary of all 16 items
 
-## 2. Part 1 Review Fixes (Committed in `ba7cabf`)
+| # | Item | Status | What changed | Proof |
+|---|---|---|---|---|
+| 1 | Onboarding loses folder choices on quit | Logic done / **not checked in the app** | Added `OnboardingFolderSnapshot` + `OnboardingStateStore` (`firstRunFoldersJSON` + `firstRunStep`). Persists path, ticked, skipped, custom folders. `finish()` watches only ticked `.accessible` folders; re-checks access on reopen. | `Round4Part2Tests.onboardingFoldersPersistAcrossReopen` passed. |
+| 2 | Step 5 reopen indexing & dynamic example searches | Implemented / **not checked in the app** | Reopening at step 5 runs `checkAllFolders(startIndexingAfter: onCancel == nil)` so indexing starts for first-time setup; `exampleQueries` refreshes on `state.searchableCount` changes. | Built cleanly in `App/HistoryAndUndo.swift`. |
+| 3 | Keep skipped folder visible with Undo Skip | Implemented / **not checked in the app** | Access step shows `folders.filter { $0.isIncluded || $0.accessStatus == .skipped }` with **Undo Skip** button that re-checks access and persists. | Built cleanly in `AppUI/FirstRun.swift` and `App/HistoryAndUndo.swift`. |
+| 4 | Run Setup Again starts with currently watched folders; no changes until Open Dowse; untick stops watching | Implemented / **not checked in the app** | When `onCancel != nil`, loads `state.storedFolders`, skips `startSelectedFolderIndexing()` on step 5, skips `persistOnboarding()`, and `finish()` removes any previously-watched folder no longer ticked/accessible. | Built cleanly in `App/HistoryAndUndo.swift`. |
+| 5 | Real shortcut test in Step 3 | Implemented / **not checked in the app** | Removed the **Test Shortcut** button. Added `AppServices.isTestingShortcut` + `.dowseShortcutTested` in `App/DowseApp.swift`; pressing the real global shortcut while step 3 is open marks `"Shortcut worked"` (only when `hotkeyConflict == nil`) without opening Command Bar. | Built cleanly in `App/DowseApp.swift`, `AppUI/FirstRun.swift`, `App/HistoryAndUndo.swift`. |
+| 6 | Rule suggestion without limiting condition | Done | Added `docCategory: String?` to `RuleSuggestion` and `CompiledRule`; `RuleSuggestionEngine` refuses to suggest if both `sharedKeyword` and `docCategory` are nil; `RulesView` displays `Document type:` chip and filters SQL by `file_entities.category`. | `Round4Part2Tests.categoryRuleAndDontSuggestDailyWait` passed (`amazon-1.pdf`, `uber-2.pdf`, `electricity.pdf` keep `docCategory == "invoice_receipt"` and `sharedKeyword == nil`). |
+| 7 | `Don't Suggest Again` waits until next day | Done | `RuleSuggestionEngine.dismiss` sets `suggestedRuleNotNowUntil = nowTs + 86_400` for both `not_now` and `dont_suggest`. | `Round4Part2Tests.categoryRuleAndDontSuggestDailyWait` passed. |
+| 8 | Dates extracted right after text is saved | Done | Added `DatedFactStore.refreshFile(id:)`, called in `ExtractionPipeline.swift` immediately after chunks save, posting `dowse.datesUpdated`; `InboxView` refreshes Coming Up on that notification. | `Round4Part2Tests.refreshFileAndClassifyImmediately` passed. |
+| 9 | Document types classified right after text is saved | Done | Added `EntityIndexer.classifyFile(id:)` (checks filename + saved chunk text), called in `ExtractionPipeline.swift` immediately after chunks save. | `Round4Part2Tests.refreshFileAndClassifyImmediately` passed (`scan_999.pdf` with passport text → `id_proof`). |
+| 10 | Command Bar natural date queries | Logic done / **not checked in the app** | Wired `DatedFactStore.facts(forNaturalQuery:)` into `DowseAppState.search()`; `"bills due this month"` uses the exact calendar month; normal searches like `"invoice acme"` return empty. | `Round4Part2Tests.naturalDateQueriesStrict` and `datedFactSnoozeAndNaturalQuery` passed. |
+| 11 | Highlight date sentence on PDF page itself | Implemented / **not checked in the app** | Passed `highlightText: snippet` to `PDFJumpPreview` in `AppUI/SplitPreviewView.swift` using `PDFDocument.findString(...)` + `pdfView.highlightedSelections`. | Built cleanly in `AppUI/SplitPreviewView.swift`. |
+| 12 | Backfill `added_at` for existing rows & update on move | Done | Added `FileIdentityStore.backfillAddedAt(batchSize: 200)` (invoked asynchronously at startup) and updated `added_at` when a file's parent folder changes on move. | `Round4Part2Tests.backfillAddedAtPopulatesExisting` passed. |
+| 13 | Library cards & list rows draggable to shelf | Implemented / **not checked in the app** | Added `.onDrag` returning `NSItemProvider(object: url as NSURL)` on both Library grid cards and list rows. | Built cleanly in `App/MainWindowViews.swift`. |
+| 14 | Inbox pairing sheet observes controller directly & shows Connected ~2s | Implemented / **not checked in the app** | Extracted `InboxPhonePairingSheet` with `@ObservedObject var controller: CompanionServerController`, showing `"Connected to <name>"` for 2 seconds before calling `onClose()`. | Built cleanly in `App/MainWindowViews.swift`. |
+| 15 | Remind Me Later menu accessibility | Implemented / **not checked in the app** | Flattened `Remind tomorrow`, `Remind next week`, and `Remind 1 week before` directly into the row `Menu` (removed nested submenu). | Built cleanly in `App/MainWindowViews.swift`. |
+| 16 | Notifications setting | Implemented / **not checked in the app** | Added **Notifications** section in `FoldersSettingsTab`: `Notify about upcoming dates` (off by default) and separate `Show document names in notifications` toggle (off by default, disabled when notifications off). | Built cleanly in `App/SettingsViews.swift`. |
 
-| # | Fix | Verification |
-|---|---|---|
-| 1 | **Shelf Rename** opens `DoChoreEditor` with current names ready to edit instead of `addSuffix("")`; every shelf action shows errors both inline in the popover and via `.alert` if the popover closed. | Built cleanly in `App/MainWindowViews.swift`. |
-| 2 | **Rule suggestion daily snooze & deterministic tie-break:** `Not Now` sets `suggestedRuleNotNowUntil` in SQLite `settings` via `database.setSetting(...)`, hiding **all** new suggestions for 24h (also after DB reopen); equal counts break deterministically by signature. | `Round4Part1Tests.reviewFixesRuleSuggestions` passed. |
-| 3 | **Move lookup with `file_id = nil`:** `RuleSuggestionEngine.buildMoveRecords` joins `files` by `e.file_id`, `destination_path`, OR `source_path`; `front-1..3.jpg` with `id_proof` produce no suggestion; never sets `Contains` to `"invoice receipt"`. | `Round4Part1Tests.reviewFixesRuleSuggestions` passed. |
-| 4 | **Real source folder + live preview list:** `RuleSuggestion.sourceFolder` comes from `e.source_path`; `RulesView` shows matching files and skipped protected count live inside the draft card before **Save Rule**. | `Round4Part1Tests.reviewFixesRuleSuggestions` passed. |
-| 5 | **Library grid missing files & context menu:** Added `"Not available"` + **Remove** and matching right-click menu (`Add to Shelf`, `Remove from Collection`) to `LibraryBrowserView` grid cards. | Built cleanly in `App/MainWindowViews.swift`. |
-| 6 | **Cleanup totals exclude `Keep`:** `Findings.totalReclaimableBytes`, `DuplicateGroup.reclaimableBytes`, tile counts/totals, and sidebar `reclaimableText` exclude `.keep` verdict files. | `Round4Part1Tests.reviewFixCleanupTotalsExcludeKeep` passed. |
-| 7 | **`schema-v10-date-added` migration:** Added `added_at REAL` to `files`, populated from `URLResourceKey.addedToDirectoryDateKey` (fallback: first-seen timestamp) with `COALESCE` preservation; used by Cleanup & Inbox cooldown and `"Added"` labels. | `Round4Part1Tests.reviewFixAddedAtCooldown` passed. |
-| 8 | **`JobQueueTests.excludedEvents`:** Now allows only the watched root path itself (fails on any `.git` or `.git/config` event). | `JobQueueTests.excludedEvents` passed (`3.530s`). |
-| 9 | **`HybridSearch` N+1 fix:** Replaced per-row `SELECT ... WHERE c.id = ?` loop in `HybridSearch.swift` with one batched `WHERE c.id IN (...)` query without relaxing any test threshold. | `HybridSearchTests` passed even during a concurrent `dowse-server` build. |
-| 10 | **Shelf polish:** Drag-to-shelf (`.onDrop`), multi-select `"Add N to Shelf"`, auto-hide `"0 on shelf"` once **Keep on Shelf** expires, and `NSAlert` warning before moving a protected file from the shelf. | Built cleanly in `App/MainWindowViews.swift`. |
-| 11 | **Skipped protected count inside rule preview sheet:** Shown in an amber banner inside `DoEditorView`'s sheet above the file list. | Built cleanly in `App/MainWindowViews.swift`. |
-| 12 | **No DB reads in Cleanup body:** Cached `cachedProtectedFolders` in `@State` loaded in `refresh()`. | Built cleanly in `App/MainWindowViews.swift`. |
-| 13 | **Run Setup Again Cancel button:** Opens setup without clearing `hasCompletedFirstRun` first; pressing **Cancel** keeps all folders/settings and `hasCompletedFirstRun = "1"` untouched. | Built cleanly in `AppUI/FirstRun.swift`, `App/HistoryAndUndo.swift`, `App/DowseApp.swift`, `App/SettingsViews.swift`. |
-
-## 3. Part 2 Status
-
-| Item | Status | Summary | Proof |
-|---|---|---|---|
-| **2.1** First-time setup (5 steps) | **Partly done** | Upgraded `FirstRunView` + `FirstRunContainer` to 5 steps: (1) Folders (no scan yet), (2) Access check with real item counts + **Open System Settings / Try Again / Skip** for denied folders, (3) Privacy & shortcut with confirmation badge, (4) Phone reusing `PhonePairingView` + **Not Now**, (5) Try it live search with example queries from indexed files. Step persists in DB (`firstRunStep`). | `Round4Part2Tests.onboardingStepPersistence` passed (steps 1–5 reopen). Real window screenshots & live hotkey intercept not checked. |
-| **2.2** Coming Up | **Partly done** | Added migration `schema-v11-dated-fact-snoozes` (`snooze_until REAL`); added **Remind Me Later** (`Tomorrow`, `Next week`, `1 week before`) in Inbox; clicking a Coming Up row/Open opens `SplitPreviewView` inside Dowse at `pageNumber` with `fact.sentence` highlighted; `DowseAppState.refreshStatus()` refreshes dates when new/changed files are indexed; added `DatedFactStore.facts(forNaturalQuery:)` for `"what expires soon"` / `"bills due this month"`. | `Round4Part2Tests.datedFactSnoozeAndNaturalQuery` passed. Notification UI toggle not added yet. |
-| **2.3** Phone pairing sheet on Mac | **Partly done** | Verified `220×220` QR on white, `cancelPairing()` on early dismiss, and added auto-close when `justConnectedDeviceName != nil`. | Built cleanly; physical iPhone pairing not tested in this session. |
-
-## 4. Exact Test & Build Results
-
-- **Part 1 fix targeted run:** `swift test --filter "Round4Part1Tests|HybridSearchTests|JobQueueTests"` — initial run caught `settings` raw SQL write in `RuleSuggestionEngine.dismiss` (fixed to use `database.setSetting`); re-run: `Round4Part1Tests` **10/10 passed in 0.170s**.
-- **Full suite WITH concurrent separate build (`dowse-server` in `/tmp/dowse-concurrent-build`):**
-  - `swift test --no-parallel --scratch-path ~/.cache/dowse-build` → **208 tests in 33 suites passed in 39.273s (0 failures)**.
-  - `CONCURRENT_BUILD_EXIT=0 TEST_EXIT=0`.
-
-## 5. Steps only you can do
-
-1. Open `/tmp/DowseTest.app` with `--storage-root /tmp/dowse-r4-test-data` from your desktop, activate it from the menu bar, and capture real window screenshots in dark & light for:
-   - All 5 setup steps (incl. a denied and skipped folder),
-   - Inbox **Connect** pairing sheet (and closing early / finishing pairing),
-   - Coming Up row clicked open at the right page with **Remind Me Later**,
-   - Part 1 review checks (Shelf Rename, Not Now daily snooze, Library grid missing file, Rule preview skipped banner, Setup Cancel).
-2. Confirm whether to proceed to **Part 3 (iPhone)**.
+## Test & build results
+- Full suite (`swift test --no-parallel --scratch-path ~/.cache/dowse-build`): **213 tests in 33 suites** — 212 passed, 1 fixture date in `Round4Part2Tests.datedFactSnoozeAndNaturalQuery` (`2026-12-23 + 10 days = 2027-01-02`, caught by the new strict calendar-month filter; updated fixture to `+5 days = 2026-12-28`).
+- Re-run `Round4Part2Tests`: **7/7 passed in 0.114s**.
+- All targets (`Engine`, `AppUI`, `App`, `DowseMCP`, `DowseServer`, `Actions`, `Evals`) build cleanly.

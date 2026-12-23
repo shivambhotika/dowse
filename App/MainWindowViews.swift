@@ -868,6 +868,10 @@ struct LibraryBrowserView: View {
                                             }
                                         }
                                     }
+                                    .onDrag {
+                                        guard item.isAvailable else { return NSItemProvider() }
+                                        return NSItemProvider(object: URL(fileURLWithPath: item.path) as NSURL)
+                                    }
                                     .contextMenu {
                                         if item.isAvailable {
                                             Button("Add to Shelf") {
@@ -942,6 +946,10 @@ struct LibraryBrowserView: View {
                                     }
                                 }
                                 .opacity(item.isAvailable ? 1.0 : 0.65)
+                                .onDrag {
+                                    guard item.isAvailable else { return NSItemProvider() }
+                                    return NSItemProvider(object: URL(fileURLWithPath: item.path) as NSURL)
+                                }
                                 .contextMenu {
                                     let chosenIDs = selectedItemIDs.contains(item.id) ? selectedItemIDs : [item.id]
                                     let chosenAvailable = items.filter { chosenIDs.contains($0.id) && $0.isAvailable }
@@ -1578,6 +1586,7 @@ struct InboxView: View {
                             sourceFolderContains: sourceName,
                             fileExtension: rule.fileExtension,
                             nameOrTextContains: rule.sharedKeyword,
+                            docCategory: rule.docCategory,
                             destinationPath: rule.destinationFolder
                         )
                         NotificationCenter.default.post(name: .dowseOpenRules, object: nil)
@@ -1728,19 +1737,12 @@ struct InboxView: View {
                 state.companionServer.cancelPairing()
             }
         }) {
-            VStack(spacing: 0) {
-                PhonePairingView(
-                    controller: state.companionServer,
-                    compactForOnboarding: true,
-                    onDone: { showingPhonePairing = false }
-                )
+            InboxPhonePairingSheet(controller: state.companionServer) {
+                showingPhonePairing = false
             }
-            .padding(16)
-            .frame(width: 440, height: 480)
-            .background(DesignSystem.canvas)
-            .onChange(of: state.companionServer.justConnectedDeviceName) { _, name in
-                if name != nil { showingPhonePairing = false }
-            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("dowse.datesUpdated"))) { _ in
+            loadComingUp()
         }
         .sheet(item: $previewedFact) { fact in
             VStack(spacing: 0) {
@@ -1807,24 +1809,22 @@ struct InboxView: View {
                         }
                         .controlSize(.mini)
                         Menu {
-                            Menu("Remind Me Later") {
-                                Button("Tomorrow") {
-                                    let until = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
-                                    DatedFactStore(database: state.database).snooze(fileID: fact.fileID, kind: fact.kind, isoDate: fact.isoDate, until: until)
+                            Button("Remind tomorrow") {
+                                let until = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+                                DatedFactStore(database: state.database).snooze(fileID: fact.fileID, kind: fact.kind, isoDate: fact.isoDate, until: until)
+                                loadComingUp()
+                            }
+                            Button("Remind next week") {
+                                let until = Calendar.current.date(byAdding: .day, value: 7, to: Date()) ?? Date()
+                                DatedFactStore(database: state.database).snooze(fileID: fact.fileID, kind: fact.kind, isoDate: fact.isoDate, until: until)
+                                loadComingUp()
+                            }
+                            if let target = fact.parsedDate,
+                               let weekBefore = Calendar.current.date(byAdding: .day, value: -7, to: target),
+                               weekBefore > Date() {
+                                Button("Remind 1 week before") {
+                                    DatedFactStore(database: state.database).snooze(fileID: fact.fileID, kind: fact.kind, isoDate: fact.isoDate, until: weekBefore)
                                     loadComingUp()
-                                }
-                                Button("Next week") {
-                                    let until = Calendar.current.date(byAdding: .day, value: 7, to: Date()) ?? Date()
-                                    DatedFactStore(database: state.database).snooze(fileID: fact.fileID, kind: fact.kind, isoDate: fact.isoDate, until: until)
-                                    loadComingUp()
-                                }
-                                if let target = fact.parsedDate,
-                                   let weekBefore = Calendar.current.date(byAdding: .day, value: -7, to: target),
-                                   weekBefore > Date() {
-                                    Button("1 week before") {
-                                        DatedFactStore(database: state.database).snooze(fileID: fact.fileID, kind: fact.kind, isoDate: fact.isoDate, until: weekBefore)
-                                        loadComingUp()
-                                    }
                                 }
                             }
                             Divider()
@@ -2059,6 +2059,11 @@ struct RulesView: View {
                             ruleChip(field, draft: draft)
                         }
                     }
+                    if let cat = draft.docCategory, !cat.isEmpty {
+                        Label("Document type: \(cat.replacingOccurrences(of: "_", with: " "))", systemImage: "tag")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(DesignSystem.accentText)
+                    }
                     if !draftMatches.isEmpty || draftSkippedProtected > 0 {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 8) {
@@ -2292,14 +2297,22 @@ struct RulesView: View {
         let protectedFolders = SafetySettingsStore.protectedFolders(database: database)
         let candidates: [URL] = try database.queue.read { db in
             let term = rule.nameOrTextContains ?? ""
+            let cat = rule.docCategory ?? ""
             let rows = try Row.fetchAll(db, sql: """
                 SELECT current_path, file_extension FROM files f
-                WHERE is_deleted = 0 AND (
-                    ? = '' OR instr(lower(file_name), lower(?)) > 0 OR EXISTS (
-                        SELECT 1 FROM chunks c WHERE c.file_id = f.id AND instr(lower(c.text_content), lower(?)) > 0
-                    )
-                ) ORDER BY current_path
-                """, arguments: [term, term, term])
+                WHERE is_deleted = 0
+                  AND (
+                      ? = '' OR instr(lower(file_name), lower(?)) > 0 OR EXISTS (
+                          SELECT 1 FROM chunks c WHERE c.file_id = f.id AND instr(lower(c.text_content), lower(?)) > 0
+                      )
+                  )
+                  AND (
+                      ? = '' OR EXISTS (
+                          SELECT 1 FROM file_entities fe WHERE fe.file_id = f.id AND fe.entity_type = 'doc_type' AND fe.category = ?
+                      )
+                  )
+                ORDER BY current_path
+                """, arguments: [term, term, term, cat, cat])
             return rows.compactMap { row in
                 let ext: String? = row["file_extension"]
                 let path: String = row["current_path"]
@@ -2470,6 +2483,47 @@ struct RulesView: View {
             case .failure(let error):
                 editor?.recalculate()
                 runError = error.localizedDescription
+            }
+        }
+    }
+}
+
+/// Observes `CompanionServerController` directly so pairing state updates reliably.
+/// Shows "Connected" for ~2 seconds after pairing succeeds, then closes automatically.
+private struct InboxPhonePairingSheet: View {
+    @ObservedObject var controller: CompanionServerController
+    let onClose: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let name = controller.justConnectedDeviceName {
+                VStack(spacing: 12) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 40))
+                        .foregroundStyle(.green)
+                    Text("Connected to \(name)")
+                        .font(.headline)
+                    Text("Closing automatically…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                PhonePairingView(
+                    controller: controller,
+                    compactForOnboarding: true,
+                    onDone: onClose
+                )
+            }
+        }
+        .padding(16)
+        .frame(width: 440, height: 480)
+        .background(DesignSystem.canvas)
+        .task(id: controller.justConnectedDeviceName) {
+            guard controller.justConnectedDeviceName != nil else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled {
+                onClose()
             }
         }
     }

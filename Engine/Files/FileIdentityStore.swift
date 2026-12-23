@@ -90,6 +90,31 @@ public final class FileIdentityStore: @unchecked Sendable {
     private var bookmarkPathCache: [String: String?] = [:]
     private var bookmarkCachePopulated = false
 
+    /// Backfills `added_at` for existing rows in small batches off the main thread.
+    /// Reads macOS `addedToDirectoryDateKey`, falling back to `Date()` when unavailable.
+    @discardableResult
+    public func backfillAddedAt(batchSize: Int = 200) -> Int {
+        let rows: [(id: String, path: String)] = (try? database.queue.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT id, current_path FROM files
+                WHERE is_deleted = 0 AND added_at IS NULL
+                LIMIT ?
+                """, arguments: [batchSize]).map { ($0["id"], $0["current_path"]) }
+        }) ?? []
+        guard !rows.isEmpty else { return 0 }
+        let now = Date().timeIntervalSince1970
+        let updates: [(String, Double)] = rows.map { row in
+            let d = try? URL(fileURLWithPath: row.path).resourceValues(forKeys: [.addedToDirectoryDateKey]).addedToDirectoryDate
+            return (row.id, d?.timeIntervalSince1970 ?? now)
+        }
+        try? database.write { db in
+            for (id, ts) in updates {
+                try db.execute(sql: "UPDATE files SET added_at = ? WHERE id = ? AND added_at IS NULL", arguments: [ts, id])
+            }
+        }
+        return updates.count
+    }
+
     public init(database: BrainDatabase) {
         self.database = database
     }
@@ -212,6 +237,12 @@ public final class FileIdentityStore: @unchecked Sendable {
                 if contentChanged {
                     existing.sha256 = nil
                     existing.needsReindex = true
+                }
+                let oldFolder = (existing.currentPath as NSString).deletingLastPathComponent
+                let newFolder = (capture.path as NSString).deletingLastPathComponent
+                if oldFolder != newFolder {
+                    let addedDate = (try? URL(fileURLWithPath: capture.path).resourceValues(forKeys: [.addedToDirectoryDateKey]).addedToDirectoryDate)
+                    existing.addedAt = (addedDate ?? Date()).timeIntervalSince1970
                 }
                 existing.fileInode = capture.inode
                 existing.volumeUUID = capture.volumeUUID
@@ -483,7 +514,7 @@ public final class FileIdentityStore: @unchecked Sendable {
                 byte_size = excluded.byte_size,
                 created_at = excluded.created_at,
                 modified_at = excluded.modified_at,
-                added_at = COALESCE(files.added_at, excluded.added_at),
+                added_at = CASE WHEN current_path != excluded.current_path AND excluded.added_at IS NOT NULL THEN excluded.added_at ELSE COALESCE(files.added_at, excluded.added_at) END,
                 sha256 = excluded.sha256,
                 source_url = excluded.source_url,
                 source_app = excluded.source_app,
@@ -524,7 +555,7 @@ public final class FileIdentityStore: @unchecked Sendable {
                 byte_size = excluded.byte_size,
                 created_at = excluded.created_at,
                 modified_at = excluded.modified_at,
-                added_at = COALESCE(files.added_at, excluded.added_at),
+                added_at = CASE WHEN current_path != excluded.current_path AND excluded.added_at IS NOT NULL THEN excluded.added_at ELSE COALESCE(files.added_at, excluded.added_at) END,
                 sha256 = excluded.sha256,
                 source_url = excluded.source_url,
                 source_app = excluded.source_app,

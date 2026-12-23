@@ -177,12 +177,14 @@ public final class DowseAppState: ObservableObject {
         if !accessibleRoots.isEmpty {
             scanRoots(accessibleRoots)
         }
-        // Backfill structured document categories, OCR/PDF entities, and iCloud cache asynchronously.
+        // Backfill structured document categories, OCR/PDF entities, added_at, and iCloud cache asynchronously.
         let indexer = self.unifiedSearch.entityIndexer
+        let identity = FileIdentityStore(database: self.database)
         Task.detached(priority: .utility) {
             _ = indexer.backfillMissing(limit: 25_000)
             _ = indexer.backfillFromChunks(limit: 4_000)
             _ = indexer.refreshICloudCache(limit: 25_000)
+            while identity.backfillAddedAt(batchSize: 200) > 0 { }
         }
     }
 
@@ -338,6 +340,51 @@ public final class DowseAppState: ObservableObject {
         }
 
         let parsed = QueryFilterParser.parse(query)
+        // Natural date queries ("what expires soon", "bills due this month") answer directly from Coming Up dates.
+        let dateFacts = DatedFactStore(database: database).facts(forNaturalQuery: query)
+        if !dateFacts.isEmpty {
+            let mappedHits: [UnifiedSearch.Hit] = dateFacts.map { fact in
+                let ext = (fact.fileName as NSString).pathExtension.lowercased()
+                return UnifiedSearch.Hit(
+                    fileID: fact.fileID,
+                    chunkID: fact.id,
+                    fileName: fact.fileName,
+                    path: fact.path,
+                    ext: ext,
+                    byteSize: 0,
+                    modifiedAt: fact.fileMtime,
+                    snippet: "\(fact.kind.label) \(fact.displayDate) — \(fact.sentence)",
+                    pageNumber: fact.pageNumber,
+                    lineStart: nil,
+                    mediaTimestampMs: nil,
+                    matchKind: "content",
+                    score: 1_000,
+                    isICloudOffloaded: false,
+                    category: "other",
+                    matchedConcepts: [],
+                    matchRanges: []
+                )
+            }
+            hitsByID = Dictionary(mappedHits.map { ($0.fileID, $0) }, uniquingKeysWith: { a, _ in a })
+            results = mappedHits.map { hit in
+                FileSearchResult(
+                    id: hit.fileID,
+                    fileName: hit.fileName,
+                    path: hit.path,
+                    fileExtension: hit.ext,
+                    byteSize: hit.byteSize,
+                    matchRanges: []
+                )
+            }
+            activeTokens = []
+            answerCard = nil
+            closeSuggestions = []
+            if let first = mappedHits.first {
+                selectedFileID = first.fileID
+                selection = 0
+            }
+            return
+        }
         var tokens: [FilterToken] = []
         if let kind = parsed.kindFilter {
             tokens.append(FilterToken(label: "Kind: \(kind.uppercased())", rawText: "kind:\(kind)"))

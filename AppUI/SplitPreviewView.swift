@@ -162,7 +162,7 @@ public struct SplitPreviewView: View {
             Group {
                 if FileManager.default.fileExists(atPath: path) {
                     if isPDF {
-                        PDFJumpPreview(url: url, pageNumber: pageNumber)
+                        PDFJumpPreview(url: url, pageNumber: pageNumber, highlightText: snippet)
                     } else if isMedia, mediaTimestampMs != nil {
                         MediaJumpPreview(url: url, timestampMs: mediaTimestampMs ?? 0)
                     } else {
@@ -217,14 +217,15 @@ public struct SplitPreviewView: View {
     }
 }
 
-/// PDFKit wrapper that jumps straight to the matched 1-based page number.
+/// PDFKit wrapper that jumps straight to the matched 1-based page number and highlights the passage.
 struct PDFJumpPreview: NSViewRepresentable {
     let url: URL
     let pageNumber: Int?
+    var highlightText: String? = nil
 
     /// Remembers the last jump, so a redraw doesn't pull the reader back to the match
     /// after they have scrolled away from it.
-    final class Coordinator { var shown: (url: URL, page: Int?)? }
+    final class Coordinator { var shown: (url: URL, page: Int?, highlight: String?)? }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> PDFView {
@@ -236,17 +237,39 @@ struct PDFJumpPreview: NSViewRepresentable {
     }
 
     func updateNSView(_ pdfView: PDFView, context: Context) {
-        if let shown = context.coordinator.shown, shown.url == url, shown.page == pageNumber { return }
-        context.coordinator.shown = (url, pageNumber)
+        if let shown = context.coordinator.shown,
+           shown.url == url,
+           shown.page == pageNumber,
+           shown.highlight == highlightText { return }
+        context.coordinator.shown = (url, pageNumber, highlightText)
         if pdfView.document?.documentURL != url {
             pdfView.document = PDFDocument(url: url)
         }
-        if let pageNumber,
-           pageNumber >= 1,
-           let doc = pdfView.document,
-           pageNumber <= doc.pageCount,
-           let page = doc.page(at: pageNumber - 1) {
-            pdfView.go(to: page)
+        guard let doc = pdfView.document else { return }
+        var targetPage: PDFPage?
+        if let pageNumber, pageNumber >= 1, pageNumber <= doc.pageCount {
+            targetPage = doc.page(at: pageNumber - 1)
+        }
+        pdfView.highlightedSelections = nil
+        if let raw = highlightText?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            let candidates = [raw, String(raw.prefix(64)), String(raw.prefix(36))]
+            for term in candidates where term.count >= 4 {
+                let hits = doc.findString(term, withOptions: [.caseInsensitive, .diacriticInsensitive])
+                let scoped = pageNumber.map { pn in
+                    hits.filter { $0.pages.contains { p in doc.index(for: p) == pn - 1 } }
+                } ?? hits
+                let chosen = scoped.isEmpty ? hits : scoped
+                if !chosen.isEmpty {
+                    pdfView.highlightedSelections = chosen
+                    if let first = chosen.first {
+                        pdfView.go(to: first)
+                        return
+                    }
+                }
+            }
+        }
+        if let targetPage {
+            pdfView.go(to: targetPage)
         }
     }
 }

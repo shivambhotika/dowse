@@ -7,6 +7,7 @@ import DesignSystem
 extension Notification.Name {
     static let dowseOpenFirstRun = Notification.Name("dowse.openFirstRun")
     static let dowseOpenRules = Notification.Name("dowse.openRules")
+    static let dowseShortcutTested = Notification.Name("dowse.shortcutTested")
 }
 
 /// Holds the eagerly created app state. Created in the App struct's init, which runs
@@ -15,6 +16,7 @@ extension Notification.Name {
 enum AppServices {
     static var state: DowseAppState?
     static var hotkeyManager: HotkeyManager?
+    static var isTestingShortcut = false
 
     @discardableResult
     static func registerShortcut(_ preset: String) -> Bool {
@@ -152,6 +154,10 @@ final class DowseAppDelegate: NSObject, NSApplicationDelegate, ObservableObject 
     private func registerDefaultHotkey() {
         let manager = HotkeyManager { [weak self] in
             Task { @MainActor in
+                if AppServices.isTestingShortcut {
+                    NotificationCenter.default.post(name: .dowseShortcutTested, object: nil)
+                    return
+                }
                 self?.toggleCommandBar()
             }
         }

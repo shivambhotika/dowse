@@ -64,6 +64,8 @@ private struct FoldersSettingsTab: View {
     @State private var cooldownDays: Int = 3
     @State private var diagnosticsCopied = false
     @State private var confirmResetSuggestions = false
+    @AppStorage("dowse.notificationsEnabled") private var notificationsEnabled = false
+    @AppStorage("dowse.notificationsShowNames") private var notificationsShowNames = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -170,6 +172,22 @@ private struct FoldersSettingsTab: View {
                     }
                 }
             }
+
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Notifications")
+                    .font(.system(size: 12, weight: .semibold))
+                Toggle("Notify about upcoming dates", isOn: $notificationsEnabled)
+                    .font(.system(size: 12))
+                Toggle("Show document names in notifications", isOn: $notificationsShowNames)
+                    .font(.system(size: 12))
+                    .disabled(!notificationsEnabled)
+                    .padding(.leading, 18)
+                Text("Off by default. Document names stay hidden unless you turn this on.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            Divider()
 
             HStack(spacing: 10) {
                 Button("Reset Suggestions") {

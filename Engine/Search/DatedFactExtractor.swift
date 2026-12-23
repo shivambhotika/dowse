@@ -190,6 +190,41 @@ public struct DatedFactStore: Sendable {
         self.database = database
     }
 
+    /// Extracts and saves dated facts for a single newly extracted or modified file.
+    @discardableResult
+    public func refreshFile(id fileID: String) -> Int {
+        let now = Date().timeIntervalSince1970
+        guard let mtime: Double = try? database.queue.read({ db in
+            try Double.fetchOne(db, sql: "SELECT modified_at FROM files WHERE id = ? AND is_deleted = 0", arguments: [fileID])
+        }) else { return 0 }
+        let chunks: [(text: String, pageNumber: Int?)] = (try? database.queue.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT text_content, page_number FROM chunks WHERE file_id = ? ORDER BY chunk_index
+                """, arguments: [fileID]).map { row in
+                (text: (row["text_content"] as String?) ?? "", pageNumber: row["page_number"] as Int?)
+            }
+        }) ?? []
+        let extracted = DatedFactExtractor.extract(chunks: chunks)
+        let wrote: Int = (try? database.write { db in
+            try db.execute(sql: "DELETE FROM dated_facts WHERE file_id = ?", arguments: [fileID])
+            for cand in extracted {
+                try db.execute(sql: """
+                    INSERT INTO dated_facts (id, file_id, fact_kind, fact_date, page_number, sentence, file_mtime, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """, arguments: [
+                        UUID().uuidString, fileID, cand.kind.rawValue, cand.isoDate,
+                        cand.pageNumber, cand.sentence, mtime, now
+                    ])
+            }
+            try db.execute(sql: """
+                INSERT OR REPLACE INTO dated_fact_scans (file_id, file_mtime, scanned_at)
+                VALUES (?, ?, ?)
+                """, arguments: [fileID, mtime, now])
+            return extracted.count
+        }) ?? 0
+        return wrote
+    }
+
     /// Scans up to `limit` unscanned or modified files in small per-file write transactions.
     /// Records every scanned file in `dated_fact_scans` even when no dates are found so older
     /// files are always reached. Returns `(scannedFiles, factsAdded)`.
@@ -400,16 +435,31 @@ public struct DatedFactStore: Sendable {
     }
 
     /// Answers natural date queries like "what expires soon" and "bills due this month" from the same `dated_facts` table.
+    /// Does not trigger on normal searches like "invoice acme".
     public func facts(forNaturalQuery query: String, now: Date = Date()) -> [DatedFact] {
-        let q = query.lowercased()
-        let wantsExpiry = q.contains("expire") || q.contains("expir") || q.contains("renew")
-        let wantsBills = q.contains("bill") || q.contains("due") || q.contains("invoice") || q.contains("payment")
-        guard wantsExpiry || wantsBills else { return [] }
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isExpiryQuery = q.contains("expire") || q.contains("expiring") || q.contains("renewal") || q.contains("renews soon")
+        let isBillsQuery = q.contains("bills due") || q.contains("bill due") || q.contains("due this month") || q.contains("payments due")
+        guard isExpiryQuery || isBillsQuery else { return [] }
+        let cal = Calendar(identifier: .gregorian)
+        let currentYear = cal.component(.year, from: now)
+        let currentMonth = cal.component(.month, from: now)
+        let wantsThisMonth = q.contains("this month")
         let grouped = upcomingGrouped(now: now, limitPerGroup: 50)
-        let pool = grouped.overdue + grouped.next30Days + (q.contains("month") ? [] : grouped.later)
+        let pool = grouped.overdue + grouped.next30Days + grouped.later
         return pool.filter { fact in
-            if wantsExpiry && (fact.kind == .expires || fact.kind == .renews) { return true }
-            if wantsBills && fact.kind == .paymentDue { return true }
+            if isExpiryQuery && (fact.kind == .expires || fact.kind == .renews) {
+                if wantsThisMonth, let d = fact.parsedDate {
+                    return cal.component(.year, from: d) == currentYear && cal.component(.month, from: d) == currentMonth
+                }
+                return true
+            }
+            if isBillsQuery && fact.kind == .paymentDue {
+                if wantsThisMonth, let d = fact.parsedDate {
+                    return cal.component(.year, from: d) == currentYear && cal.component(.month, from: d) == currentMonth
+                }
+                return true
+            }
             return false
         }
     }

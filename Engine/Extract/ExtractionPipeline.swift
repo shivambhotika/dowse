@@ -92,6 +92,10 @@ public final class ExtractionPipeline: @unchecked Sendable {
 
             if !chunks.isEmpty {
                 _ = try? jobQueue.enqueueUnique(type: .embedChunks, payload: ["fileID": fileID], priority: 10)
+                // Immediately classify doc type and extract dated facts for the newly saved text.
+                EntityIndexer(database: database).classifyFile(id: fileID)
+                _ = DatedFactStore(database: database).refreshFile(id: fileID)
+                NotificationCenter.default.post(name: Notification.Name("dowse.datesUpdated"), object: nil)
             }
         }
     }

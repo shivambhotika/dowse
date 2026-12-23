@@ -274,6 +274,51 @@ public struct EntityIndexer: Sendable {
         self.database = database
     }
 
+    /// Classifies a single file immediately after its text is saved (metadata + chunk text).
+    public func classifyFile(id fileID: String) {
+        struct Meta: Sendable { let name: String; let path: String; let ext: String; let modifiedAt: Double }
+        guard let meta: Meta = try? database.queue.read({ db in
+            guard let row = try Row.fetchOne(db, sql: """
+                SELECT file_name, current_path, COALESCE(file_extension, '') AS ext, modified_at
+                FROM files WHERE id = ? AND is_deleted = 0
+                """, arguments: [fileID]) else { return nil }
+            return Meta(name: row["file_name"], path: row["current_path"], ext: (row["ext"] as String).lowercased(), modifiedAt: row["modified_at"])
+        }) else { return }
+        let sampleText: String = (try? database.queue.read { db in
+            try String.fetchAll(db, sql: "SELECT text_content FROM chunks WHERE file_id = ? ORDER BY chunk_index LIMIT 3", arguments: [fileID]).joined(separator: " ")
+        }) ?? ""
+        let extracted = SemanticConcepts.extractEntities(
+            fileName: meta.name,
+            path: meta.path,
+            ext: meta.ext,
+            modifiedAt: meta.modifiedAt
+        )
+        let now = Date().timeIntervalSince1970
+        var entities = extracted.entities
+        var category = extracted.category.rawValue
+        let lower = sampleText.lowercased()
+        if category == "other" || !["id_proof", "credentials", "bank_doc", "tax_return", "contract"].contains(category) {
+            if lower.contains("aadhaar") || lower.contains("passport") || lower.contains("driving licence") || lower.contains("driver license") || lower.contains("permanent account number") {
+                category = "id_proof"
+                entities.append(ExtractedEntity(type: "doc_type", value: "id_proof"))
+            } else if lower.contains("recovery code") || lower.contains("secret key") || lower.contains("emergency kit") {
+                category = "credentials"
+                entities.append(ExtractedEntity(type: "doc_type", value: "credentials"))
+            } else if lower.contains("invoice") || lower.contains("amount due") || lower.contains("receipt") {
+                category = "invoice_receipt"
+                entities.append(ExtractedEntity(type: "doc_type", value: "invoice_receipt"))
+            }
+        }
+        try? database.write { db in
+            for entity in entities {
+                try db.execute(sql: """
+                    INSERT OR IGNORE INTO file_entities (file_id, category, entity_type, entity_value, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """, arguments: [fileID, category, entity.type, entity.value, now])
+            }
+        }
+    }
+
     /// Backfills `file_entities` for any indexed file that does not yet have entries.
     /// Fast metadata-only pass: safe for 20k+ files and zero bytes downloaded for iCloud files.
     @discardableResult

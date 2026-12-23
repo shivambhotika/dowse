@@ -305,7 +305,7 @@ struct FirstRunContainer: View {
             tryResults: tryResults,
             exampleQueries: exampleQueries,
             onAddFolder: pickFolder,
-            onCheckAccess: checkAllFolders,
+            onCheckAccess: { checkAllFolders() },
             onOpenSystemSettings: { _ in
                 if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
                     NSWorkspace.shared.open(url)
@@ -317,10 +317,21 @@ struct FirstRunContainer: View {
                     folders[idx].accessStatus = .skipped
                     folders[idx].isIncluded = false
                     folders[idx].fileCountText = "Skipped"
+                    persistOnboarding()
+                }
+            },
+            onUndoSkipFolder: { folder in
+                if let idx = folders.firstIndex(where: { $0.id == folder.id }) {
+                    folders[idx].isIncluded = true
+                    folders[idx].accessStatus = .checking
+                    folders[idx].fileCountText = "Checking…"
+                    persistOnboarding()
+                    checkSingleFolder(folders[idx])
                 }
             },
             onChangeHotkey: {
                 let alternative = shortcut == "optionSpace" ? "controlOptionSpace" : "optionSpace"
+                shortcutConfirmed = false
                 guard AppServices.registerShortcut(alternative) else {
                     hotkeyConflict = "That shortcut is in use. Dowse kept your current shortcut."
                     return
@@ -328,13 +339,15 @@ struct FirstRunContainer: View {
                 shortcut = alternative
                 hotkeyConflict = nil
             },
-            onConfirmShortcut: {
-                checkShortcut()
-                shortcutConfirmed = true
-            },
+            onConfirmShortcut: {},
             onRunTrySearch: runTrySearch,
             onFinish: finish,
-            onCancel: onCancel,
+            onCancel: onCancel.map { cancelAction in
+                {
+                    AppServices.isTestingShortcut = false
+                    cancelAction()
+                }
+            },
             phoneStepContent: AnyView(
                 PhonePairingView(controller: state.companionServer, compactForOnboarding: true, onDone: { step = 5 })
             ),
@@ -343,20 +356,92 @@ struct FirstRunContainer: View {
             setupError: setupError
         )
         .onAppear {
-            let dbStep = (try? state.database.setting(forKey: "firstRunStep")).flatMap(Int.init)
-            step = max(1, min(5, dbStep ?? savedStep))
+            if onCancel != nil && !state.storedFolders.isEmpty {
+                // Run Setup Again starts with currently watched folders, not the 3 defaults.
+                folders = state.storedFolders.map { stored in
+                    let display = (stored.path as NSString).abbreviatingWithTildeInPath
+                    return FirstRunFolder(
+                        name: (stored.path as NSString).lastPathComponent,
+                        path: display,
+                        fileCountText: "Not checked yet",
+                        estimateText: "",
+                        isIncluded: true
+                    )
+                }
+                step = 1
+            } else if let saved = OnboardingStateStore.loadFolders(database: state.database) {
+                folders = saved.map { snap in
+                    FirstRunFolder(
+                        name: snap.name,
+                        path: snap.path,
+                        fileCountText: snap.isSkipped ? "Skipped" : "Not checked yet",
+                        estimateText: "",
+                        isIncluded: snap.isIncluded,
+                        accessStatus: snap.isSkipped ? .skipped : .pending
+                    )
+                }
+                let dbStep = (try? state.database.setting(forKey: OnboardingStateStore.stepKey)).flatMap(Int.init)
+                step = max(1, min(5, dbStep ?? savedStep))
+            } else {
+                let dbStep = (try? state.database.setting(forKey: OnboardingStateStore.stepKey)).flatMap(Int.init)
+                step = max(1, min(5, dbStep ?? savedStep))
+            }
+            AppServices.isTestingShortcut = (step == 3)
             loadExampleQueries()
-            if step == 2 { checkAllFolders() }
+            if step == 2 {
+                checkAllFolders()
+            } else if step == 5 {
+                // Re-check access on reopen at step 5; only start indexing if this is first-time setup.
+                checkAllFolders(startIndexingAfter: onCancel == nil)
+            }
         }
-        .onChange(of: step) { _, newValue in
-            savedStep = newValue
-            try? state.database.setSetting(String(newValue), forKey: "firstRunStep")
-            if newValue == 3 { checkShortcut() }
-            if newValue == 5 {
-                startSelectedFolderIndexing()
+        .onDisappear {
+            AppServices.isTestingShortcut = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .dowseShortcutTested)) { _ in
+            if step == 3 && hotkeyConflict == nil {
+                shortcutConfirmed = true
+            }
+        }
+        .onChange(of: state.searchableCount) { _, _ in
+            if step == 5 {
                 loadExampleQueries()
             }
         }
+        .onChange(of: folders) { _, _ in
+            if onCancel == nil {
+                persistOnboarding()
+            }
+        }
+        .onChange(of: step) { _, newValue in
+            savedStep = newValue
+            AppServices.isTestingShortcut = (newValue == 3)
+            if onCancel == nil {
+                persistOnboarding()
+            }
+            if newValue == 3 {
+                shortcutConfirmed = false
+                checkShortcut()
+            }
+            if newValue == 5 {
+                if onCancel == nil {
+                    startSelectedFolderIndexing()
+                }
+                loadExampleQueries()
+            }
+        }
+    }
+
+    private func persistOnboarding() {
+        let snaps = folders.map {
+            OnboardingFolderSnapshot(
+                name: $0.name,
+                path: $0.path,
+                isIncluded: $0.isIncluded,
+                isSkipped: $0.accessStatus == .skipped
+            )
+        }
+        OnboardingStateStore.save(step: step, folders: snaps, database: state.database)
     }
 
     private func pickFolder() {
@@ -370,19 +455,23 @@ struct FirstRunContainer: View {
             let path = (url.standardizedFileURL.path as NSString).abbreviatingWithTildeInPath
             if let index = folders.firstIndex(where: { $0.path == path }) {
                 folders[index].isIncluded = true
+                folders[index].accessStatus = .pending
             } else {
                 folders.append(FirstRunFolder(name: url.lastPathComponent, path: path, fileCountText: "Added", estimateText: ""))
             }
         }
+        if onCancel == nil { persistOnboarding() }
     }
 
-    private func checkAllFolders() {
+    private func checkAllFolders(startIndexingAfter: Bool = false) {
         isCheckingAccess = true
-        for idx in folders.indices where folders[idx].isIncluded {
+        for idx in folders.indices where folders[idx].isIncluded && folders[idx].accessStatus != .skipped {
             folders[idx].accessStatus = .checking
             folders[idx].fileCountText = "Checking…"
         }
-        let snapshot: [(id: UUID, path: String)] = folders.filter(\.isIncluded).map { ($0.id, $0.path) }
+        let snapshot: [(id: UUID, path: String)] = folders
+            .filter { $0.isIncluded && $0.accessStatus != .skipped }
+            .map { ($0.id, $0.path) }
         Task.detached(priority: .userInitiated) {
             var results: [(UUID, FirstRunFolder.AccessStatus, String)] = []
             for item in snapshot {
@@ -397,6 +486,9 @@ struct FirstRunContainer: View {
                     }
                 }
                 self.isCheckingAccess = false
+                if startIndexingAfter {
+                    self.startSelectedFolderIndexing()
+                }
             }
         }
     }
@@ -487,13 +579,25 @@ struct FirstRunContainer: View {
 
     private func finish() {
         do {
-            for folder in folders where folder.isIncluded && folder.accessStatus != .skipped && folder.accessStatus != .denied {
-                let path = (folder.path as NSString).expandingTildeInPath
+            AppServices.isTestingShortcut = false
+            // Only watch folders that are ticked AND passed the access check.
+            var keepPaths = Set<String>()
+            for folder in folders where folder.isIncluded {
+                guard case .accessible = folder.accessStatus else { continue }
+                let path = URL(fileURLWithPath: (folder.path as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL.path
+                keepPaths.insert(path)
                 _ = try state.bookmarkStore.addFolder(url: URL(fileURLWithPath: path, isDirectory: true))
+            }
+            // If a previously watched folder was unticked or skipped, stop watching it.
+            for stored in state.storedFolders {
+                let p = URL(fileURLWithPath: stored.path, isDirectory: true).standardizedFileURL.path
+                if !keepPaths.contains(p) {
+                    try? state.bookmarkStore.removeFolder(id: stored.id)
+                }
             }
             try state.database.setSetting(semantic ? "1" : "0", forKey: "semanticSearchEnabled")
             try state.database.setSetting("1", forKey: "hasCompletedFirstRun")
-            try state.database.setSetting("1", forKey: "firstRunStep")
+            OnboardingStateStore.clear(database: state.database)
             state.reloadFolders()
             state.rescanAllWatchedFolders()
             onFinish()

@@ -55,6 +55,7 @@ public struct FirstRunView: View {
     let onOpenSystemSettings: (FirstRunFolder) -> Void
     let onRetryFolder: (FirstRunFolder) -> Void
     let onSkipFolder: (FirstRunFolder) -> Void
+    let onUndoSkipFolder: (FirstRunFolder) -> Void
     let onChangeHotkey: () -> Void
     let onConfirmShortcut: () -> Void
     let onRunTrySearch: () -> Void
@@ -82,6 +83,7 @@ public struct FirstRunView: View {
         onOpenSystemSettings: @escaping (FirstRunFolder) -> Void = { _ in },
         onRetryFolder: @escaping (FirstRunFolder) -> Void = { _ in },
         onSkipFolder: @escaping (FirstRunFolder) -> Void = { _ in },
+        onUndoSkipFolder: @escaping (FirstRunFolder) -> Void = { _ in },
         onChangeHotkey: @escaping () -> Void,
         onConfirmShortcut: @escaping () -> Void = {},
         onRunTrySearch: @escaping () -> Void = {},
@@ -108,6 +110,7 @@ public struct FirstRunView: View {
         self.onOpenSystemSettings = onOpenSystemSettings
         self.onRetryFolder = onRetryFolder
         self.onSkipFolder = onSkipFolder
+        self.onUndoSkipFolder = onUndoSkipFolder
         self.onChangeHotkey = onChangeHotkey
         self.onConfirmShortcut = onConfirmShortcut
         self.onRunTrySearch = onRunTrySearch
@@ -222,7 +225,7 @@ public struct FirstRunView: View {
             heading("Checking folder access", detail: "One blocked folder won’t stop the others. You can skip and add it later in Settings.")
             ScrollView {
                 VStack(spacing: 8) {
-                    ForEach(folders.filter(\.isIncluded)) { folder in
+                    ForEach(folders.filter { $0.isIncluded || $0.accessStatus == .skipped }) { folder in
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 10) {
                                 statusIcon(for: folder.accessStatus)
@@ -234,6 +237,10 @@ public struct FirstRunView: View {
                                 Text(folder.fileCountText)
                                     .font(.caption)
                                     .foregroundStyle(folder.accessStatus == .denied ? .orange : .secondary)
+                                if folder.accessStatus == .skipped {
+                                    Button("Undo Skip") { onUndoSkipFolder(folder) }
+                                        .controlSize(.small)
+                                }
                             }
                             if folder.accessStatus == .denied {
                                 HStack(spacing: 8) {
@@ -290,13 +297,14 @@ public struct FirstRunView: View {
                     .padding(.horizontal, 14).padding(.vertical, 8)
                     .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(shortcutConfirmed ? Color.green : DesignSystem.hairline))
-                if shortcutConfirmed {
+                if shortcutConfirmed && hotkeyConflict == nil {
                     Label("Shortcut worked", systemImage: "checkmark.circle.fill")
                         .font(.callout.weight(.medium))
                         .foregroundStyle(.green)
                 } else {
-                    Button("Test Shortcut", action: onConfirmShortcut)
-                        .controlSize(.small)
+                    Text("Press \(hotkeyDisplay) now to test it.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
             if let hotkeyConflict {
