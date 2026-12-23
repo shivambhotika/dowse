@@ -166,6 +166,15 @@ public final class BrainDatabase: @unchecked Sendable {
                 );
                 """)
         }
+        migrator.registerMigration("schema-v8-dated-fact-scans") { db in
+            try db.execute(sql: """
+                CREATE TABLE IF NOT EXISTS dated_fact_scans (
+                    file_id TEXT PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+                    file_mtime REAL NOT NULL,
+                    scanned_at REAL NOT NULL
+                );
+                """)
+        }
         try migrator.migrate(queue)
     }
 

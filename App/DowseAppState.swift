@@ -165,7 +165,7 @@ public final class DowseAppState: ObservableObject {
         let warmDB = self.database
         Task.detached(priority: .utility) {
             _ = try? await AppleNaturalLanguageEmbeddingProvider().embed(texts: ["warmup"])
-            _ = DatedFactStore(database: warmDB).refresh(limit: 200)
+            _ = DatedFactStore(database: warmDB).refreshAll(batchSize: 200)
         }
         // Keep watched folders fresh on launch (skips unchanged & iCloud dataless files).
         let accessibleRoots = bookmarkStore.resolveWatchRoots().filter(\.isAccessible).map(\.root)

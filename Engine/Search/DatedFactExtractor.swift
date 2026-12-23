@@ -190,56 +190,147 @@ public struct DatedFactStore: Sendable {
         self.database = database
     }
 
-    /// Re-extracts facts for files whose mtime changed (or never scanned), and deletes facts
-    /// for deleted files. Preserves user dismissals across reindexing.
+    /// Scans up to `limit` unscanned or modified files in small per-file write transactions.
+    /// Records every scanned file in `dated_fact_scans` even when no dates are found so older
+    /// files are always reached. Returns `(scannedFiles, factsAdded)`.
     @discardableResult
-    public func refresh(limit: Int = 500) -> Int {
+    public func refresh(limit: Int = 200, isPaused: () -> Bool = { false }) -> Int {
+        guard !isPaused() else { return 0 }
         let now = Date().timeIntervalSince1970
-        let updated: Int = (try? database.write { db in
-            // Remove facts for deleted files.
-            try db.execute(sql: """
-                DELETE FROM dated_facts
-                WHERE file_id IN (SELECT id FROM files WHERE is_deleted = 1)
-                """)
 
-            let files = try Row.fetchAll(db, sql: """
+        // Remove facts and scan markers for deleted files.
+        _ = try? database.write { db in
+            try db.execute(sql: """
+                DELETE FROM dated_facts WHERE file_id IN (SELECT id FROM files WHERE is_deleted = 1);
+                DELETE FROM dated_fact_scans WHERE file_id IN (SELECT id FROM files WHERE is_deleted = 1);
+                """)
+        }
+
+        let files: [(id: String, mtime: Double)] = (try? database.queue.read { db in
+            try Row.fetchAll(db, sql: """
                 SELECT f.id, f.modified_at
                 FROM files f
+                LEFT JOIN dated_fact_scans s ON s.file_id = f.id
                 WHERE f.is_deleted = 0
                   AND EXISTS (SELECT 1 FROM chunks c WHERE c.file_id = f.id)
-                  AND (
-                    NOT EXISTS (SELECT 1 FROM dated_facts df WHERE df.file_id = f.id)
-                    OR EXISTS (SELECT 1 FROM dated_facts df WHERE df.file_id = f.id AND df.file_mtime != f.modified_at)
-                  )
+                  AND (s.file_id IS NULL OR s.file_mtime != f.modified_at)
                 ORDER BY f.modified_at DESC
                 LIMIT ?
-                """, arguments: [limit])
+                """, arguments: [limit]).map { row in
+                (id: row["id"], mtime: row["modified_at"])
+            }
+        }) ?? []
 
-            var count = 0
-            for f in files {
-                let fileID: String = f["id"]
-                let mtime: Double = f["modified_at"]
-                let chunks = try Row.fetchAll(db, sql: """
+        var factsAdded = 0
+        for f in files {
+            if isPaused() { break }
+            let chunks: [(text: String, pageNumber: Int?)] = (try? database.queue.read { db in
+                try Row.fetchAll(db, sql: """
                     SELECT text_content, page_number FROM chunks WHERE file_id = ? ORDER BY chunk_index
-                    """, arguments: [fileID]).map { row in
+                    """, arguments: [f.id]).map { row in
                     (text: (row["text_content"] as String?) ?? "", pageNumber: row["page_number"] as Int?)
                 }
-                try db.execute(sql: "DELETE FROM dated_facts WHERE file_id = ?", arguments: [fileID])
-                let extracted = DatedFactExtractor.extract(chunks: chunks)
+            }) ?? []
+            let extracted = DatedFactExtractor.extract(chunks: chunks)
+            let wrote: Int = (try? database.write { db in
+                try db.execute(sql: "DELETE FROM dated_facts WHERE file_id = ?", arguments: [f.id])
                 for cand in extracted {
                     try db.execute(sql: """
                         INSERT INTO dated_facts (id, file_id, fact_kind, fact_date, page_number, sentence, file_mtime, created_at)
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         """, arguments: [
-                            UUID().uuidString, fileID, cand.kind.rawValue, cand.isoDate,
-                            cand.pageNumber, cand.sentence, mtime, now
+                            UUID().uuidString, f.id, cand.kind.rawValue, cand.isoDate,
+                            cand.pageNumber, cand.sentence, f.mtime, now
                         ])
-                    count += 1
                 }
-            }
-            return count
-        }) ?? 0
-        return updated
+                try db.execute(sql: """
+                    INSERT OR REPLACE INTO dated_fact_scans (file_id, file_mtime, scanned_at)
+                    VALUES (?, ?, ?)
+                    """, arguments: [f.id, f.mtime, now])
+                return extracted.count
+            }) ?? 0
+            factsAdded += wrote
+        }
+        return factsAdded
+    }
+
+    /// Continues in batches until every indexed file is scanned or `isPaused()` returns true.
+    @discardableResult
+    public func refreshAll(batchSize: Int = 200, isPaused: () -> Bool = { false }) -> Int {
+        var total = 0
+        while !isPaused() {
+            let pending: Int = (try? database.queue.read { db in
+                try Int.fetchOne(db, sql: """
+                    SELECT COUNT(*) FROM files f
+                    LEFT JOIN dated_fact_scans s ON s.file_id = f.id
+                    WHERE f.is_deleted = 0
+                      AND EXISTS (SELECT 1 FROM chunks c WHERE c.file_id = f.id)
+                      AND (s.file_id IS NULL OR s.file_mtime != f.modified_at)
+                    """) ?? 0
+            }) ?? 0
+            if pending == 0 { break }
+            total += refresh(limit: batchSize, isPaused: isPaused)
+        }
+        return total
+    }
+
+    public struct GroupedFacts: Equatable, Sendable {
+        public let overdue: [DatedFact]
+        public let next30Days: [DatedFact]
+        public let later: [DatedFact]
+
+        public var isEmpty: Bool { overdue.isEmpty && next30Days.isEmpty && later.isEmpty }
+    }
+
+    /// Returns Overdue (last 90 days only), Next 30 days, and Later separately so very old
+    /// dates never bury upcoming ones.
+    public func upcomingGrouped(now: Date = Date(), limitPerGroup: Int = 25) -> GroupedFacts {
+        let fmt = DatedFact.isoFormatter
+        let today = fmt.string(from: now)
+        let cal = Calendar(identifier: .gregorian)
+        let ninetyAgo = fmt.string(from: cal.date(byAdding: .day, value: -90, to: now) ?? now)
+        let thirtyAhead = fmt.string(from: cal.date(byAdding: .day, value: 30, to: now) ?? now)
+
+        func fetch(whereClause: String, args: [DatabaseValueConvertible]) -> [DatedFact] {
+            (try? database.queue.read { db in
+                try Row.fetchAll(db, sql: """
+                    SELECT df.id, df.file_id, f.file_name, f.current_path, df.fact_kind,
+                           df.fact_date, df.page_number, df.sentence, df.file_mtime
+                    FROM dated_facts df
+                    JOIN files f ON f.id = df.file_id AND f.is_deleted = 0
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM dated_fact_dismissals d
+                        WHERE d.file_id = df.file_id
+                          AND (
+                            (d.reason = 'hide_document')
+                            OR (d.fact_kind = df.fact_kind AND d.fact_date = df.fact_date)
+                          )
+                    )
+                    AND \(whereClause)
+                    ORDER BY df.fact_date ASC
+                    LIMIT ?
+                    """, arguments: StatementArguments(args + [limitPerGroup])).compactMap { row in
+                    guard let kindRaw = row["fact_kind"] as String?,
+                          let kind = DatedFact.Kind(rawValue: kindRaw) else { return nil }
+                    return DatedFact(
+                        id: row["id"],
+                        fileID: row["file_id"],
+                        fileName: row["file_name"],
+                        path: row["current_path"],
+                        kind: kind,
+                        isoDate: row["fact_date"],
+                        pageNumber: row["page_number"],
+                        sentence: row["sentence"],
+                        fileMtime: row["file_mtime"]
+                    )
+                }
+            }) ?? []
+        }
+
+        let overdue = fetch(whereClause: "df.fact_date >= ? AND df.fact_date < ?", args: [ninetyAgo, today])
+        let next30 = fetch(whereClause: "df.fact_date >= ? AND df.fact_date <= ?", args: [today, thirtyAhead])
+        let later = fetch(whereClause: "df.fact_date > ?", args: [thirtyAhead])
+        return GroupedFacts(overdue: overdue, next30Days: next30, later: later)
     }
 
     public func upcoming(limit: Int = 50) -> [DatedFact] {

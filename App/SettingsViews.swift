@@ -129,6 +129,8 @@ private struct FoldersSettingsTab: View {
 private struct MCPSettingsTab: View {
     @ObservedObject var state: DowseAppState
     @State private var statusText: String?
+    @State private var isErrorStatus = false
+    @State private var approvingID: String?
     @State private var auditEntries: [MCPAuditEntry] = []
     @State private var proposals: [MCPProposal] = []
 
@@ -187,10 +189,11 @@ private struct MCPSettingsTab: View {
                             MCPProposalStore.remove(database: state.database, id: proposal.id)
                             reload()
                         }
-                        Button("Approve") {
+                        Button(approvingID == proposal.id ? "Working…" : "Approve") {
                             approve(proposal)
                         }
                         .buttonStyle(DesignSystem.OreButtonStyle())
+                        .disabled(approvingID != nil)
                     }
                     .padding(8)
                     .background(DesignSystem.ore.opacity(0.08))
@@ -238,18 +241,47 @@ private struct MCPSettingsTab: View {
     }
 
     private func approve(_ proposal: MCPProposal) {
+        guard approvingID == nil else { return }
+        approvingID = proposal.id
+        defer { approvingID = nil }
         let src = URL(fileURLWithPath: proposal.sourcePath)
-        switch proposal.action {
-        case .trash:
-            _ = try? state.ledger.executeTrash([TrashPlan(source: src)], intentDescription: "Agent: Trash \(src.lastPathComponent)")
-        case .move:
-            if let destPath = proposal.destinationPath {
-                _ = try? state.ledger.executeMoves([MovePlan(source: src, destination: URL(fileURLWithPath: destPath))], intentDescription: "Agent: Move \(src.lastPathComponent)")
-            }
+        guard FileManager.default.fileExists(atPath: src.path) else {
+            isErrorStatus = true
+            statusText = "Couldn't approve: That file has moved or is missing."
+            return
         }
-        MCPProposalStore.remove(database: state.database, id: proposal.id)
-        statusText = "Approved \(proposal.action.rawValue) for \(src.lastPathComponent). Undo anytime in History."
-        reload()
+        do {
+            switch proposal.action {
+            case .trash:
+                _ = try state.ledger.executeTrash(
+                    [TrashPlan(source: src)],
+                    intentDescription: "Agent: Trash \(src.lastPathComponent)"
+                )
+            case .move:
+                guard let destPath = proposal.destinationPath, !destPath.isEmpty else {
+                    isErrorStatus = true
+                    statusText = "Couldn't approve: Missing destination path."
+                    return
+                }
+                let dest = URL(fileURLWithPath: destPath)
+                if FileManager.default.fileExists(atPath: dest.path) {
+                    isErrorStatus = true
+                    statusText = "Couldn't approve: A file with this name already exists."
+                    return
+                }
+                _ = try state.ledger.executeMoves(
+                    [MovePlan(source: src, destination: dest)],
+                    intentDescription: "Agent: Move \(src.lastPathComponent)"
+                )
+            }
+            MCPProposalStore.remove(database: state.database, id: proposal.id)
+            isErrorStatus = false
+            statusText = "Approved \(proposal.action.rawValue) for \(src.lastPathComponent). Undo anytime in History."
+            reload()
+        } catch {
+            isErrorStatus = true
+            statusText = "Couldn't approve \(src.lastPathComponent): \(error.localizedDescription)"
+        }
     }
 }
 

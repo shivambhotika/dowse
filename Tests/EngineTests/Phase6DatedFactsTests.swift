@@ -72,4 +72,47 @@ struct Phase6DatedFactsTests {
         list = store.upcoming()
         #expect(list.map(\.fileID) == ["past"])
     }
+
+    @Test("refreshAll scans past 999 undated newer files and reaches the oldest expiry date")
+    func thousandFileScanReachesOldest() throws {
+        let (db, dir) = try makeDB()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try db.queue.write { c in
+            for i in 1...999 {
+                let id = "undated-\(i)"
+                try c.execute(sql: """
+                    INSERT INTO files (id, file_inode, volume_uuid, current_path, file_name, file_extension, byte_size, created_at, modified_at, is_deleted)
+                    VALUES (?, ?, 'vol1', ?, ?, 'txt', 100, 100, ?, 0)
+                    """, arguments: [id, 10_000 + i, "/tmp/\(id).txt", "\(id).txt", Double(10_000 + i)])
+                try c.execute(sql: """
+                    INSERT INTO chunks (id, file_id, chunk_index, text_content, page_number, token_count, created_at)
+                    VALUES (?, ?, 0, 'Just a plain meeting note with no dates.', 1, 8, 100)
+                    """, arguments: [UUID().uuidString, id])
+            }
+            // Oldest file (lowest mtime = 10) has an expiry date inside the next 30 days.
+            try c.execute(sql: """
+                INSERT INTO files (id, file_inode, volume_uuid, current_path, file_name, file_extension, byte_size, created_at, modified_at, is_deleted)
+                VALUES ('oldest-expiry', 99999, 'vol1', '/tmp/passport.pdf', 'passport.pdf', 'pdf', 2000, 10, 10, 0)
+                """)
+            try c.execute(sql: """
+                INSERT INTO chunks (id, file_id, chunk_index, text_content, page_number, token_count, created_at)
+                VALUES (?, 'oldest-expiry', 0, 'Passport expires on 2027-01-10.', 1, 5, 10)
+                """, arguments: [UUID().uuidString])
+        }
+
+        let store = DatedFactStore(database: db)
+        let added = store.refreshAll(batchSize: 200)
+        #expect(added == 1)
+
+        let now = DatedFact.isoFormatter.date(from: "2026-12-23")!
+        let grouped = store.upcomingGrouped(now: now)
+        #expect(grouped.next30Days.map(\.fileID) == ["oldest-expiry"])
+        #expect(grouped.overdue.isEmpty)
+        #expect(grouped.later.isEmpty)
+
+        // Second run does not re-scan already-scanned undated files.
+        let second = store.refresh(limit: 200)
+        #expect(second == 0)
+    }
 }

@@ -161,6 +161,31 @@ struct ParsedPairingURL: Identifiable, Equatable {
     }
 }
 
+/// Reads ONLY the server's leaf certificate SHA-256 fingerprint and immediately cancels
+/// the TLS handshake so no HTTP request, pairing code, or token is ever sent unverified.
+final class FingerprintProbeDelegate: NSObject, URLSessionDelegate {
+    private let lock = NSLock()
+    private var capturedFingerprint: String?
+
+    var fingerprint: String? {
+        lock.lock(); defer { lock.unlock() }
+        return capturedFingerprint
+    }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+           let trust = challenge.protectionSpace.serverTrust,
+           let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+           let leaf = chain.first {
+            let der = SecCertificateCopyData(leaf) as Data
+            let fp = SHA256.hash(data: der).map { String(format: "%02x", $0) }.joined()
+            lock.lock(); capturedFingerprint = fp; lock.unlock()
+        }
+        // Always cancel — this probe never sends data over an unverified connection.
+        completionHandler(.cancelAuthenticationChallenge, nil)
+    }
+}
+
 /// Validates TLS server certificates strictly against the pinned SHA-256 fingerprint from pairing.
 final class PinnedTLSDelegate: NSObject, URLSessionDelegate {
     private let expectedFingerprint: String?
@@ -269,10 +294,54 @@ final class DowseCompanionClient: ObservableObject {
         throw lastError
     }
 
-    func pair(code: String) async throws {
-        let base = normalized(serverURL)
-        guard !base.isEmpty, ParsedPairingURL.isAllowedAddress(base), let url = URL(string: "\(base)/api/pair") else {
+    /// Step 1 of manual pairing: reads the Mac's certificate fingerprint without sending the code.
+    func fetchServerFingerprint(for rawAddress: String) async throws -> String {
+        var base = normalized(rawAddress)
+        if !base.contains("://") {
+            base = "https://\(base)"
+        }
+        guard base.lowercased().hasPrefix("https://"),
+              ParsedPairingURL.isAllowedAddress(base),
+              let url = URL(string: "\(base)/api/health") else {
             throw CompanionClientError.invalidAddress
+        }
+        let probe = FingerprintProbeDelegate()
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 8
+        let session = URLSession(configuration: config, delegate: probe, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        _ = try? await session.data(from: url)
+        guard let fp = probe.fingerprint, !fp.isEmpty else {
+            throw CompanionClientError.unreachable(macHostName)
+        }
+        self.serverURL = base
+        return fp
+    }
+
+    /// Formats the first 16 hex characters into groups of 4 to match the Mac's "Can't scan?" display.
+    static func formatShortFingerprint(_ fp: String) -> String {
+        let hex = fp.lowercased().filter(\.isHexDigit).prefix(16)
+        var groups: [String] = []
+        var idx = hex.startIndex
+        while idx < hex.endIndex {
+            let end = hex.index(idx, offsetBy: 4, limitedBy: hex.endIndex) ?? hex.endIndex
+            groups.append(String(hex[idx..<end]))
+            idx = end
+        }
+        return groups.joined(separator: " ")
+    }
+
+    func pair(code: String, confirmedFingerprint: String? = nil) async throws {
+        var base = normalized(serverURL)
+        if !base.contains("://") { base = "https://\(base)" }
+        guard base.lowercased().hasPrefix("https://"),
+              ParsedPairingURL.isAllowedAddress(base),
+              let url = URL(string: "\(base)/api/pair") else {
+            throw CompanionClientError.invalidAddress
+        }
+        let fpToPin = (confirmedFingerprint ?? pinnedFingerprint)?.lowercased() ?? ""
+        guard !fpToPin.isEmpty else {
+            throw CompanionClientError.invalidCode("Confirm your Mac's security code first.")
         }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -282,10 +351,10 @@ final class DowseCompanionClient: ObservableObject {
             "deviceName": UIDevice.current.model,
             "deviceType": "ios"
         ])
-        let (data, response) = try await makeSession().data(for: request)
+        let (data, response) = try await makeSession(fingerprint: fpToPin).data(for: request)
         try checkPairStatus(data: data, response: response)
         let paired = try JSONDecoder().decode(PairResponse.self, from: data)
-        savePairing(token: paired.token, fingerprint: paired.fingerprint ?? pinnedFingerprint ?? "", host: paired.host, activeURL: base, allAddresses: [base])
+        savePairing(token: paired.token, fingerprint: paired.fingerprint ?? fpToPin, host: paired.host, activeURL: base, allAddresses: [base])
     }
 
     private func checkPairStatus(data: Data, response: URLResponse) throws {
