@@ -24,6 +24,20 @@ struct LiveCleanupView: View {
     @State private var showingUndo = false
     @State private var cleanupError: String?
     @State private var expandedWhyIDs = Set<String>()
+    @State private var cachedProtectedFolders: [String] = []
+
+    private func isKeepFile(_ file: CleanupAnalyzer.CleanupFile, kind: String, hasOtherExactCopy: Bool, isAppInstalled: Bool) -> Bool {
+        let isProt = CleanupSafety.isProtected(path: file.path, protectedFolders: cachedProtectedFolders)
+        return CleanupSafety.explain(
+            fileName: file.fileName,
+            kind: kind,
+            hasOtherExactCopy: hasOtherExactCopy,
+            isAppInstalled: isAppInstalled,
+            sourceURL: file.sourceURL,
+            isProtected: isProt,
+            category: file.category
+        ).verdict == .keep
+    }
 
     private var tiles: [CleanupTile] {
         guard let findings else {
@@ -35,13 +49,15 @@ struct LiveCleanupView: View {
             ]
         }
         let dupBytes = findings.duplicateGroups.reduce(Int64(0)) { $0 + $1.reclaimableBytes }
-        let instBytes = findings.redundantInstallers.reduce(Int64(0)) { $0 + $1.byteSize }
-        let shotBytes = findings.oldScreenshots.reduce(Int64(0)) { $0 + $1.byteSize }
+        let removableInstallers = findings.redundantInstallers.filter { !isKeepFile($0, kind: "installer", hasOtherExactCopy: false, isAppInstalled: true) }
+        let removableScreenshots = findings.oldScreenshots.filter { !isKeepFile($0, kind: "screenshot", hasOtherExactCopy: false, isAppInstalled: false) }
+        let instBytes = removableInstallers.reduce(Int64(0)) { $0 + $1.byteSize }
+        let shotBytes = removableScreenshots.reduce(Int64(0)) { $0 + $1.byteSize }
         return [
             CleanupTile(id: "duplicates", title: "Duplicates", detail: "\(DesignSystem.countString(findings.duplicateGroups.count, singular: "group")) · \(Self.formatBytes(dupBytes))"),
             CleanupTile(id: "near", title: "Near-duplicates", detail: "to compare · \(findings.nearDuplicates.count)"),
-            CleanupTile(id: "installers", title: "Old installers", detail: "\(DesignSystem.countString(findings.redundantInstallers.count, singular: "file")) · \(Self.formatBytes(instBytes))"),
-            CleanupTile(id: "screenshots", title: "Old screenshots", detail: "\(DesignSystem.countString(findings.oldScreenshots.count, singular: "file")) · \(Self.formatBytes(shotBytes))")
+            CleanupTile(id: "installers", title: "Old installers", detail: "\(DesignSystem.countString(removableInstallers.count, singular: "file")) · \(Self.formatBytes(instBytes))"),
+            CleanupTile(id: "screenshots", title: "Old screenshots", detail: "\(DesignSystem.countString(removableScreenshots.count, singular: "file")) · \(Self.formatBytes(shotBytes))")
         ]
     }
 
@@ -183,7 +199,7 @@ struct LiveCleanupView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if selectedTileID == "duplicates", let findings {
-                let protectedFolders = SafetySettingsStore.protectedFolders(database: state.database)
+                let protectedFolders = cachedProtectedFolders
                 List(findings.duplicateGroups) { group in
                     let override = keeperOverrides[group.sha256]
                     let kept = group.keeper(overridePath: override)
@@ -267,8 +283,8 @@ struct LiveCleanupView: View {
                                         .lineLimit(1)
                                         .truncationMode(.middle)
                                     HStack {
-                                        if file.createdAt > 0 {
-                                            Text("Added \(Date(timeIntervalSince1970: file.createdAt), format: .dateTime.year().month().day())")
+                                        if file.effectiveAddedAt > 0 {
+                                            Text("Added \(Date(timeIntervalSince1970: file.effectiveAddedAt), format: .dateTime.year().month().day())")
                                                 .font(.system(size: 10.5))
                                                 .foregroundStyle(.tertiary)
                                         } else {
@@ -313,7 +329,7 @@ struct LiveCleanupView: View {
                 }
                 .listStyle(.inset)
             } else {
-                let protectedFolders = SafetySettingsStore.protectedFolders(database: state.database)
+                let protectedFolders = cachedProtectedFolders
                 List(currentFiles, id: \.file.id) { item in
                     let isProt = CleanupSafety.isProtected(path: item.file.path, protectedFolders: protectedFolders)
                     let kindKey: String = {
@@ -395,8 +411,8 @@ struct LiveCleanupView: View {
                             .accessibilityLabel("Reveal \(item.file.fileName) in Finder")
                         }
                         if isExpanded {
-                            let added = item.file.createdAt > 0
-                                ? " Added \(Date(timeIntervalSince1970: item.file.createdAt).formatted(date: .abbreviated, time: .omitted))."
+                            let added = item.file.effectiveAddedAt > 0
+                                ? " Added \(Date(timeIntervalSince1970: item.file.effectiveAddedAt).formatted(date: .abbreviated, time: .omitted))."
                                 : ""
                             Text("\(exp.reason)\(added) Moving to Trash can be undone in History.")
                                 .font(.system(size: 11.5))
@@ -418,7 +434,7 @@ struct LiveCleanupView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 if !currentFiles.isEmpty && selectedTileID != "near" {
-                    let protectedFolders = SafetySettingsStore.protectedFolders(database: state.database)
+                    let protectedFolders = cachedProtectedFolders
                     let selectable = currentFiles.filter { item in
                         let isProt = CleanupSafety.isProtected(path: item.file.path, protectedFolders: protectedFolders)
                         let exp = CleanupSafety.explain(
@@ -507,8 +523,10 @@ struct LiveCleanupView: View {
         isScanning = true
         let db = state.database
         Task.detached(priority: .userInitiated) {
+            let prot = SafetySettingsStore.protectedFolders(database: db)
             let result = try? CleanupAnalyzer(database: db).analyze()
             await MainActor.run {
+                self.cachedProtectedFolders = prot
                 self.findings = result
                 self.isScanning = false
                 self.selectedPaths.formIntersection(self.currentFiles.map(\.file.path))
@@ -578,6 +596,8 @@ struct LibraryBrowserView: View {
     @State private var shelfEditorError: String?
     @State private var shelfEditorRunning = false
     @State private var shelfLastActionCleared: [String]? = nil
+    @State private var selectedItemIDs = Set<String>()
+    @State private var shelfDropTargeted = false
 
     enum ViewMode: String, CaseIterable {
         case grid = "Grid"
@@ -617,6 +637,33 @@ struct LibraryBrowserView: View {
                         showingShelf = true
                     }
                     .controlSize(.small)
+                    .padding(.horizontal, shelfDropTargeted ? 4 : 0)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .strokeBorder(shelfDropTargeted ? DesignSystem.ore : .clear, lineWidth: 1.5)
+                    )
+                    .onDrop(of: [.fileURL], isTargeted: $shelfDropTargeted) { providers in
+                        handleShelfDrop(providers: providers)
+                        return true
+                    }
+                    .popover(isPresented: $showingShelf) {
+                        shelfPopoverContent
+                    }
+                } else {
+                    Button("Shelf") {
+                        shelfItems = FileShelfStore(database: state.database).resolvedItems()
+                        showingShelf = true
+                    }
+                    .controlSize(.small)
+                    .opacity(shelfDropTargeted ? 1.0 : 0.7)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .strokeBorder(shelfDropTargeted ? DesignSystem.ore : .clear, lineWidth: 1.5)
+                    )
+                    .onDrop(of: [.fileURL], isTargeted: $shelfDropTargeted) { providers in
+                        handleShelfDrop(providers: providers)
+                        return true
+                    }
                     .popover(isPresented: $showingShelf) {
                         shelfPopoverContent
                     }
@@ -796,12 +843,46 @@ struct LibraryBrowserView: View {
                         ScrollView {
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 156, maximum: 220), spacing: 12)], spacing: 12) {
                                 ForEach(items) { item in
-                                    LibraryCardView(item: item, isSelected: selectedItem?.id == item.id)
-                                        // Double-click opens; declared first so it isn't
-                                        // swallowed, and selection still reacts at once.
-                                        .onTapGesture(count: 2) { NSWorkspace.shared.open(URL(fileURLWithPath: item.path)) }
-                                        .simultaneousGesture(TapGesture().onEnded { selectedItem = item })
-                                        .help(item.path)
+                                    VStack(spacing: 4) {
+                                        LibraryCardView(item: item, isSelected: selectedItem?.id == item.id)
+                                            .opacity(item.isAvailable ? 1.0 : 0.6)
+                                            .onTapGesture(count: 2) {
+                                                if item.isAvailable { NSWorkspace.shared.open(URL(fileURLWithPath: item.path)) }
+                                            }
+                                            .simultaneousGesture(TapGesture().onEnded { selectedItem = item })
+                                            .help(item.isAvailable ? item.path : "Not available")
+                                        if !item.isAvailable {
+                                            HStack(spacing: 6) {
+                                                Text("Not available")
+                                                    .font(.system(size: 10.5))
+                                                    .foregroundStyle(.orange)
+                                                if let cid = selectedCollectionID {
+                                                    Button("Remove") {
+                                                        CollectionStore(database: state.database).remove(fileID: item.id, from: cid)
+                                                        collections = CollectionStore(database: state.database).list()
+                                                        reload()
+                                                    }
+                                                    .buttonStyle(.bordered)
+                                                    .controlSize(.mini)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .contextMenu {
+                                        if item.isAvailable {
+                                            Button("Add to Shelf") {
+                                                state.addToShelf(fileID: item.id)
+                                                shelfItems = FileShelfStore(database: state.database).resolvedItems()
+                                            }
+                                        }
+                                        if let cid = selectedCollectionID {
+                                            Button("Remove from Collection", role: .destructive) {
+                                                CollectionStore(database: state.database).remove(fileID: item.id, from: cid)
+                                                collections = CollectionStore(database: state.database).list()
+                                                reload()
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             .padding(14)
@@ -816,10 +897,7 @@ struct LibraryBrowserView: View {
                         }
                     } else {
                         VStack(spacing: 0) {
-                            List(items, selection: Binding(
-                                get: { selectedItem?.id },
-                                set: { id in selectedItem = items.first { $0.id == id } }
-                            )) { item in
+                            List(items, selection: $selectedItemIDs) { item in
                                 let visual = FileKindVisuals.iconAndTint(for: item.fileName)
                                 HStack(spacing: 10) {
                                     Image(systemName: visual.icon)
@@ -865,15 +943,23 @@ struct LibraryBrowserView: View {
                                 }
                                 .opacity(item.isAvailable ? 1.0 : 0.65)
                                 .contextMenu {
-                                    if item.isAvailable {
-                                        Button("Add to Shelf") {
-                                            state.addToShelf(fileID: item.id)
+                                    let chosenIDs = selectedItemIDs.contains(item.id) ? selectedItemIDs : [item.id]
+                                    let chosenAvailable = items.filter { chosenIDs.contains($0.id) && $0.isAvailable }
+                                    if !chosenAvailable.isEmpty {
+                                        Button(chosenAvailable.count > 1 ? "Add \(chosenAvailable.count) to Shelf" : "Add to Shelf") {
+                                            for chosen in chosenAvailable {
+                                                FileShelfStore(database: state.database).add(fileID: chosen.id)
+                                            }
+                                            state.refreshShelfCount()
                                             shelfItems = FileShelfStore(database: state.database).resolvedItems()
+                                            state.showToast("Added \(DesignSystem.countString(chosenAvailable.count, singular: "file")) to shelf.")
                                         }
                                     }
                                     if let cid = selectedCollectionID {
                                         Button("Remove from Collection", role: .destructive) {
-                                            CollectionStore(database: state.database).remove(fileID: item.id, from: cid)
+                                            for fid in chosenIDs {
+                                                CollectionStore(database: state.database).remove(fileID: fid, from: cid)
+                                            }
                                             collections = CollectionStore(database: state.database).list()
                                             reload()
                                         }
@@ -939,6 +1025,19 @@ struct LibraryBrowserView: View {
         .onChange(of: state.searchableCount) { _, _ in reload(after: .milliseconds(500)) }
         .onDisappear { reloadTask?.cancel() }
         .onChange(of: selectedItem?.id) { _, _ in copiedToast = false }
+        .onChange(of: selectedItemIDs) { _, ids in
+            if let firstID = ids.first {
+                selectedItem = items.first { $0.id == firstID }
+            }
+        }
+        .alert("Shelf action couldn’t finish", isPresented: Binding(
+            get: { shelfEditor == nil && shelfEditorError != nil },
+            set: { if !$0 { shelfEditorError = nil } }
+        )) {
+            Button("OK", role: .cancel) { shelfEditorError = nil }
+        } message: {
+            Text(shelfEditorError ?? "")
+        }
         .sheet(isPresented: Binding(get: { shelfEditor != nil }, set: { if !$0 { shelfEditor = nil } })) {
             DoEditorView(
                 editor: $shelfEditor,
@@ -989,6 +1088,11 @@ struct LibraryBrowserView: View {
                     .controlSize(.small)
                 }
             }
+            if let err = shelfEditorError, !err.isEmpty {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
             Divider()
             if shelfItems.isEmpty {
                 Text("No files on shelf.").font(.caption).foregroundStyle(.secondary)
@@ -1032,11 +1136,29 @@ struct LibraryBrowserView: View {
                 Divider()
                 HStack(spacing: 6) {
                     Button("Move") {
+                        let protected = SafetySettingsStore.protectedFolders(database: state.database)
+                        let hasProtected = availableURLs.contains { CleanupSafety.isProtected(path: $0.path, protectedFolders: protected) }
+                        if hasProtected {
+                            let alert = NSAlert()
+                            alert.messageText = "Move protected file?"
+                            alert.informativeText = "One or more files on the shelf are inside a protected folder. Do you still want to move them?"
+                            alert.alertStyle = .warning
+                            alert.addButton(withTitle: "Move Anyway")
+                            alert.addButton(withTitle: "Cancel")
+                            guard alert.runModal() == .alertFirstButtonReturn else { return }
+                        }
                         guard let dest = FolderPicker.choose() else { return }
                         openShelfEditor(.move(files: availableURLs, destination: dest))
                     }.disabled(availableURLs.isEmpty)
                     Button("Rename") {
-                        openShelfEditor(.rename(files: availableURLs, pattern: RenamePattern(kind: .addSuffix(""))))
+                        guard let first = availableURLs.first else { return }
+                        shelfEditorError = nil
+                        shelfEditor = DoChoreEditor(
+                            verb: "Rename",
+                            destination: first.deletingLastPathComponent(),
+                            rows: availableURLs.map { .init(sourceURL: $0, included: true, proposedName: $0.lastPathComponent) }
+                        )
+                        showingShelf = false
                     }.disabled(availableURLs.isEmpty)
                     Button("Zip") {
                         guard let first = availableURLs.first else { return }
@@ -1081,6 +1203,31 @@ struct LibraryBrowserView: View {
         .frame(width: 360)
     }
 
+    private func handleShelfDrop(providers: [NSItemProvider]) {
+        for provider in providers {
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
+                    Task { @MainActor in
+                        let path = url.standardizedFileURL.path
+                        let foundID = try? state.database.queue.read { db in
+                            try String.fetchOne(db, sql: "SELECT id FROM files WHERE current_path = ? AND is_deleted = 0 LIMIT 1", arguments: [path])
+                        }
+                        if let fid = foundID {
+                            state.addToShelf(fileID: fid)
+                            shelfItems = FileShelfStore(database: state.database).resolvedItems()
+                        } else if state.indexSingleFile(url: url),
+                                  let newID = try? state.database.queue.read({ db in
+                                      try String.fetchOne(db, sql: "SELECT id FROM files WHERE current_path = ? AND is_deleted = 0 LIMIT 1", arguments: [path])
+                                  }) {
+                            state.addToShelf(fileID: newID)
+                            shelfItems = FileShelfStore(database: state.database).resolvedItems()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private func openShelfEditor(_ plan: ChorePlan) {
         shelfEditorError = nil
         do {
@@ -1108,6 +1255,13 @@ struct LibraryBrowserView: View {
                 state.refreshShelfCount()
                 state.showToast("Done. Keep on Shelf available in Library.")
                 reload()
+                // Hide the "0 on shelf" button automatically after Keep on Shelf expires.
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(8))
+                    if shelfLastActionCleared == previousIDs {
+                        shelfLastActionCleared = nil
+                    }
+                }
             case .failure(let error):
                 shelfEditorError = error.localizedDescription
             }
@@ -1416,10 +1570,11 @@ struct InboxView: View {
                     Spacer()
                     Button("Review Rule") {
                         let folderName = (rule.destinationFolder as NSString).lastPathComponent
+                        let sourceName = rule.sourceFolder.map { ($0 as NSString).lastPathComponent }
                         state.pendingRuleDraft = CompiledRule(
                             id: UUID().uuidString,
                             name: "Move \(rule.fileExtension.uppercased()) files → \(folderName)",
-                            sourceFolderContains: "Downloads",
+                            sourceFolderContains: sourceName,
                             fileExtension: rule.fileExtension,
                             nameOrTextContains: rule.sharedKeyword,
                             destinationPath: rule.destinationFolder
@@ -1813,6 +1968,9 @@ struct RulesView: View {
     @State private var statusText: String?
     @State private var isCompiling = false
     @State private var matchCounts: [String: Int] = [:]
+    @State private var draftMatches: [URL] = []
+    @State private var draftSkippedProtected = 0
+    @State private var previewSkippedMessage: String?
 
     private struct RuleReview: Identifiable {
         let id = UUID()
@@ -1852,6 +2010,27 @@ struct RulesView: View {
                     HStack(spacing: 7) {
                         ForEach(RuleField.allCases) { field in
                             ruleChip(field, draft: draft)
+                        }
+                    }
+                    if !draftMatches.isEmpty || draftSkippedProtected > 0 {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 8) {
+                                Text("\(DesignSystem.countString(draftMatches.count, singular: "file")) match now")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                if draftSkippedProtected > 0 {
+                                    Text("· \(DesignSystem.countString(draftSkippedProtected, singular: "file")) skipped because \(draftSkippedProtected == 1 ? "it is" : "they are") in a protected folder.")
+                                        .font(.caption)
+                                        .foregroundStyle(.orange)
+                                }
+                            }
+                            ForEach(draftMatches.prefix(5), id: \.path) { url in
+                                Text(url.lastPathComponent)
+                                    .font(DesignSystem.monoFont)
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
                         }
                     }
                 }
@@ -1928,18 +2107,51 @@ struct RulesView: View {
                 statusText = nil
             }
         }
+        .onChange(of: draftRule) { _, draft in
+            guard let draft else {
+                draftMatches = []
+                draftSkippedProtected = 0
+                return
+            }
+            let db = state.database
+            Task.detached(priority: .utility) {
+                let res = (try? Self.matchingFiles(for: draft, database: db)) ?? (allowed: [], skippedProtectedCount: 0)
+                await MainActor.run {
+                    if self.draftRule?.id == draft.id {
+                        self.draftMatches = res.allowed
+                        self.draftSkippedProtected = res.skippedProtectedCount
+                    }
+                }
+            }
+        }
         .sheet(item: $preview) { review in
-            DoEditorView(
-                editor: $editor,
-                errorMessage: runError,
-                isRunning: isRunning,
-                onChooseDestination: {
-                    if let folder = FolderPicker.choose(startingAt: editor?.destination) { editor?.updateDestination(folder) }
-                },
-                onRun: { executeRule(review) },
-                onCancel: { preview = nil }
-            )
-            .frame(width: 680, height: 420)
+            VStack(alignment: .leading, spacing: 0) {
+                if let msg = previewSkippedMessage {
+                    HStack(spacing: 8) {
+                        Image(systemName: "lock.shield")
+                            .foregroundStyle(.orange)
+                        Text(msg)
+                            .font(.callout)
+                            .foregroundStyle(.primary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Color.orange.opacity(0.10))
+                    Divider()
+                }
+                DoEditorView(
+                    editor: $editor,
+                    errorMessage: runError,
+                    isRunning: isRunning,
+                    onChooseDestination: {
+                        if let folder = FolderPicker.choose(startingAt: editor?.destination) { editor?.updateDestination(folder) }
+                    },
+                    onRun: { executeRule(review) },
+                    onCancel: { preview = nil; previewSkippedMessage = nil }
+                )
+            }
+            .frame(width: 680, height: previewSkippedMessage == nil ? 420 : 460)
         }
         .onDisappear { countTask?.cancel() }
     }
@@ -2157,8 +2369,11 @@ struct RulesView: View {
                 editor = DoChoreEditor(plan: plan, preview: try state.choreExecutor.preview(plan))
                 runError = nil
                 if result.skippedProtectedCount > 0 {
-                    statusText = "\(DesignSystem.countString(result.skippedProtectedCount, singular: "file")) skipped because \(result.skippedProtectedCount == 1 ? "it is" : "they are") in a protected folder."
+                    let msg = "\(DesignSystem.countString(result.skippedProtectedCount, singular: "file")) skipped because \(result.skippedProtectedCount == 1 ? "it is" : "they are") in a protected folder."
+                    previewSkippedMessage = msg
+                    statusText = msg
                 } else {
+                    previewSkippedMessage = nil
                     statusText = nil
                 }
                 preview = RuleReview(ruleID: rule.id, name: rule.name)

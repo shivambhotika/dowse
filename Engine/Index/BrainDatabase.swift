@@ -200,6 +200,9 @@ public final class BrainDatabase: @unchecked Sendable {
                 );
                 """)
         }
+        migrator.registerMigration("schema-v10-date-added") { db in
+            try db.execute(sql: "ALTER TABLE files ADD COLUMN added_at REAL;")
+        }
         try migrator.migrate(queue)
     }
 

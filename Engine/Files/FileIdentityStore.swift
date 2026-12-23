@@ -12,6 +12,7 @@ public struct FileRecord: Equatable, Sendable {
     public var byteSize: Int64
     public var createdAt: Double
     public var modifiedAt: Double
+    public var addedAt: Double?
     public var sha256: String?
     public var sourceURL: String?
     public var sourceApp: String?
@@ -29,6 +30,7 @@ public struct FileRecord: Equatable, Sendable {
         byteSize: Int64,
         createdAt: Double,
         modifiedAt: Double,
+        addedAt: Double? = nil,
         sha256: String? = nil,
         sourceURL: String? = nil,
         sourceApp: String? = nil,
@@ -45,6 +47,7 @@ public struct FileRecord: Equatable, Sendable {
         self.byteSize = byteSize
         self.createdAt = createdAt
         self.modifiedAt = modifiedAt
+        self.addedAt = addedAt
         self.sha256 = sha256
         self.sourceURL = sourceURL
         self.sourceApp = sourceApp
@@ -64,6 +67,7 @@ public struct FileRecord: Equatable, Sendable {
             byteSize: row["byte_size"],
             createdAt: row["created_at"],
             modifiedAt: row["modified_at"],
+            addedAt: row["added_at"],
             sha256: row["sha256"],
             sourceURL: row["source_url"],
             sourceApp: row["source_app"],
@@ -222,6 +226,7 @@ public final class FileIdentityStore: @unchecked Sendable {
                 byInodeVolume["\(existing.volumeUUID):\(existing.fileInode)"] = existing
                 byPath[existing.currentPath] = existing
             } else {
+                let addedDate = (try? URL(fileURLWithPath: capture.path).resourceValues(forKeys: [.addedToDirectoryDateKey]).addedToDirectoryDate)
                 let record = FileRecord(
                     id: UUID().uuidString,
                     fileInode: capture.inode,
@@ -232,6 +237,7 @@ public final class FileIdentityStore: @unchecked Sendable {
                     byteSize: capture.byteSize,
                     createdAt: capture.createdAt.timeIntervalSince1970,
                     modifiedAt: capture.modifiedAt.timeIntervalSince1970,
+                    addedAt: (addedDate ?? Date()).timeIntervalSince1970,
                     bookmarkData: nil
                 )
                 pendingWrites.append(PendingWrite(record: record))
@@ -461,11 +467,11 @@ public final class FileIdentityStore: @unchecked Sendable {
         guard !records.isEmpty else {
             return
         }
-        let rowSQL = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        let rowSQL = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         let sql = """
             INSERT INTO files (
                 id, file_inode, volume_uuid, current_path, file_name, file_extension,
-                byte_size, created_at, modified_at, sha256, source_url, source_app,
+                byte_size, created_at, modified_at, added_at, sha256, source_url, source_app,
                 is_deleted, bookmark_data, needs_reindex
             ) VALUES \(Array(repeating: rowSQL, count: records.count).joined(separator: ", "))
             ON CONFLICT(id) DO UPDATE SET
@@ -477,6 +483,7 @@ public final class FileIdentityStore: @unchecked Sendable {
                 byte_size = excluded.byte_size,
                 created_at = excluded.created_at,
                 modified_at = excluded.modified_at,
+                added_at = COALESCE(files.added_at, excluded.added_at),
                 sha256 = excluded.sha256,
                 source_url = excluded.source_url,
                 source_app = excluded.source_app,
@@ -489,7 +496,7 @@ public final class FileIdentityStore: @unchecked Sendable {
             arguments += [
                 record.id, record.fileInode, record.volumeUUID, record.currentPath,
                 record.fileName, record.fileExtension, record.byteSize, record.createdAt,
-                record.modifiedAt, record.sha256, record.sourceURL, record.sourceApp,
+                record.modifiedAt, record.addedAt, record.sha256, record.sourceURL, record.sourceApp,
                 record.isDeleted, record.bookmarkData, record.needsReindex
             ]
         }
@@ -500,12 +507,12 @@ public final class FileIdentityStore: @unchecked Sendable {
         try db.execute(literal: """
             INSERT INTO files (
                 id, file_inode, volume_uuid, current_path, file_name, file_extension,
-                byte_size, created_at, modified_at, sha256, source_url, source_app,
+                byte_size, created_at, modified_at, added_at, sha256, source_url, source_app,
                 is_deleted, bookmark_data, needs_reindex
             ) VALUES (
                 \(record.id), \(record.fileInode), \(record.volumeUUID), \(record.currentPath),
                 \(record.fileName), \(record.fileExtension), \(record.byteSize), \(record.createdAt),
-                \(record.modifiedAt), \(record.sha256), \(record.sourceURL), \(record.sourceApp),
+                \(record.modifiedAt), \(record.addedAt), \(record.sha256), \(record.sourceURL), \(record.sourceApp),
                 \(record.isDeleted), \(record.bookmarkData), \(record.needsReindex)
             )
             ON CONFLICT(id) DO UPDATE SET
@@ -517,6 +524,7 @@ public final class FileIdentityStore: @unchecked Sendable {
                 byte_size = excluded.byte_size,
                 created_at = excluded.created_at,
                 modified_at = excluded.modified_at,
+                added_at = COALESCE(files.added_at, excluded.added_at),
                 sha256 = excluded.sha256,
                 source_url = excluded.source_url,
                 source_app = excluded.source_app,

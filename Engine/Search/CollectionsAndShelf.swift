@@ -219,6 +219,7 @@ public struct RuleSuggestion: Equatable, Sendable {
     public let signature: String
     public let fileExtension: String
     public let sharedKeyword: String?
+    public let sourceFolder: String?
     public let destinationFolder: String
     public let matchCount: Int
     public let reason: String
@@ -227,6 +228,7 @@ public struct RuleSuggestion: Equatable, Sendable {
 public struct RuleSuggestionEngine: Sendable {
     public struct MoveRecord: Sendable {
         public let fileName: String
+        public let sourcePath: String?
         public let destinationPath: String
         public let movedAt: TimeInterval
         public let isReverted: Bool
@@ -235,6 +237,7 @@ public struct RuleSuggestionEngine: Sendable {
 
         public init(
             fileName: String,
+            sourcePath: String? = nil,
             destinationPath: String,
             movedAt: TimeInterval,
             isReverted: Bool = false,
@@ -242,6 +245,7 @@ public struct RuleSuggestionEngine: Sendable {
             docCategory: String? = nil
         ) {
             self.fileName = fileName
+            self.sourcePath = sourcePath
             self.destinationPath = destinationPath
             self.movedAt = movedAt
             self.isReverted = isReverted
@@ -261,16 +265,22 @@ public struct RuleSuggestionEngine: Sendable {
     }
 
     /// Reads real move entries from `ledger_batches` / `ledger_entries` in SQLite.
+    /// Joins `files` by `file_id`, `destination_path`, OR `source_path` because `ActionLedger`
+    /// may leave `file_id` nil on move entries or the index may not have caught up yet.
     public func buildMoveRecords(sinceDays: Int = 30, now: Date = Date()) -> [MoveRecord] {
         let cutoff = now.timeIntervalSince1970 - TimeInterval(sinceDays) * 86_400
         return (try? database.queue.read { db in
             try Row.fetchAll(db, sql: """
-                SELECT e.destination_path, e.created_at, b.is_reverted,
-                       f.file_name,
-                       (SELECT category FROM file_entities fe WHERE fe.file_id = e.file_id AND fe.entity_type = 'doc_type' LIMIT 1) AS doc_cat
+                SELECT e.source_path, e.destination_path, e.created_at, b.is_reverted,
+                       COALESCE(f_id.file_name, f_dst.file_name, f_src.file_name) AS file_name,
+                       (SELECT category FROM file_entities fe
+                        WHERE fe.file_id = COALESCE(e.file_id, f_dst.id, f_src.id)
+                          AND fe.entity_type = 'doc_type' LIMIT 1) AS doc_cat
                 FROM ledger_entries e
                 JOIN ledger_batches b ON b.id = e.batch_id
-                LEFT JOIN files f ON f.id = e.file_id
+                LEFT JOIN files f_id ON f_id.id = e.file_id
+                LEFT JOIN files f_dst ON e.file_id IS NULL AND f_dst.current_path = e.destination_path AND f_dst.is_deleted = 0
+                LEFT JOIN files f_src ON e.file_id IS NULL AND f_dst.id IS NULL AND f_src.current_path = e.source_path AND f_src.is_deleted = 0
                 WHERE e.operation_type = 'move'
                   AND e.destination_path IS NOT NULL
                   AND e.created_at >= ?
@@ -278,6 +288,7 @@ public struct RuleSuggestionEngine: Sendable {
                 LIMIT 250
                 """, arguments: [cutoff]).compactMap { row in
                 guard let destPath = row["destination_path"] as String? else { return nil }
+                let srcPath = row["source_path"] as String?
                 let fileName = (row["file_name"] as String?) ?? (destPath as NSString).lastPathComponent
                 let docCat = row["doc_cat"] as String?
                 let isReverted = ((row["is_reverted"] as Int64?) ?? 0) != 0
@@ -285,6 +296,7 @@ public struct RuleSuggestionEngine: Sendable {
                     || AnswerCardExtractor.isSensitiveDocument(fileName: fileName, path: destPath, category: docCat)
                 return MoveRecord(
                     fileName: fileName,
+                    sourcePath: srcPath,
                     destinationPath: destPath,
                     movedAt: (row["created_at"] as Double?) ?? 0,
                     isReverted: isReverted,
@@ -302,8 +314,15 @@ public struct RuleSuggestionEngine: Sendable {
         return tokens.first { $0.count >= 3 && !stopWords.contains($0) }
     }
 
+    private static let notNowUntilKey = "suggestedRuleNotNowUntil"
+
     public func suggest(from moves: [MoveRecord], protectedFolders: [String] = [], now: Date = Date()) -> RuleSuggestion? {
         let nowTs = now.timeIntervalSince1970
+        // Global daily snooze: pressing "Not Now" hides ALL new rule suggestions for 24h (survives restart).
+        if let rawUntil = try? database.setting(forKey: Self.notNowUntilKey),
+           let until = Double(rawUntil), until > nowTs {
+            return nil
+        }
         let cutoff = nowTs - 30 * 86_400
         let dismissed: Set<String> = (try? database.queue.read { db in
             Set(try String.fetchAll(db, sql: """
@@ -312,58 +331,103 @@ public struct RuleSuggestionEngine: Sendable {
                 """, arguments: [nowTs - 86_400]))
         }) ?? []
 
-        // Require at least one suggestion gap of 24h after a previous "Not Now" snooze.
-        var counts: [String: (ext: String, keyword: String?, folder: String, count: Int)] = [:]
+        struct GroupAgg {
+            let ext: String
+            let labelNoun: String?
+            let folder: String
+            var fileNames: [String]
+            var sourceFolderCounts: [String: Int]
+        }
+
+        var groups: [String: GroupAgg] = [:]
         for move in moves {
             guard !move.isReverted, !move.isSensitive, move.movedAt >= cutoff else { continue }
             let folder = (move.destinationPath as NSString).deletingLastPathComponent
             guard !CleanupSafety.isProtected(path: move.destinationPath, protectedFolders: protectedFolders) else { continue }
             let ext = (move.fileName as NSString).pathExtension.lowercased()
             guard !ext.isEmpty else { continue }
-            // Group by doc category OR shared meaningful filename word + ext + destination folder.
-            // Three unrelated PDFs never trigger a wildcard "move every PDF" rule.
             let groupKey: String
-            let labelKeyword: String?
+            let labelNoun: String?
             if let cat = move.docCategory, !cat.isEmpty {
                 groupKey = "cat:\(cat)"
-                labelKeyword = cat.replacingOccurrences(of: "_", with: " ")
+                labelNoun = Self.friendlyCategoryNoun(cat)
             } else if let kw = Self.meaningfulKeyword(from: move.fileName) {
                 groupKey = "kw:\(kw)"
-                labelKeyword = kw
+                labelNoun = "\(kw)s"
             } else {
                 continue
             }
             let sig = "\(ext)|\(groupKey)|\(folder)"
             guard !dismissed.contains(sig) else { continue }
-            let prev = counts[sig]?.count ?? 0
-            counts[sig] = (ext: ext, keyword: labelKeyword, folder: folder, count: prev + 1)
+            var agg = groups[sig] ?? GroupAgg(ext: ext, labelNoun: labelNoun, folder: folder, fileNames: [], sourceFolderCounts: [:])
+            agg.fileNames.append(move.fileName)
+            if let src = move.sourcePath {
+                let srcFolder = (src as NSString).deletingLastPathComponent
+                if !srcFolder.isEmpty {
+                    agg.sourceFolderCounts[srcFolder, default: 0] += 1
+                }
+            }
+            groups[sig] = agg
         }
 
-        guard let best = counts.filter({ $0.value.count >= 3 }).max(by: { $0.value.count < $1.value.count }) else {
+        // Deterministic tie-breaker: higher count wins; equal counts break by ascending signature.
+        let qualifying = groups.filter { $0.value.fileNames.count >= 3 }
+        guard let best = qualifying.max(by: { a, b in
+            if a.value.fileNames.count != b.value.fileNames.count {
+                return a.value.fileNames.count < b.value.fileNames.count
+            }
+            return a.key > b.key
+        }) else {
             return nil
         }
         let folderName = (best.value.folder as NSString).lastPathComponent
-        let noun = best.value.keyword.map { "\($0)s" } ?? ".\(best.value.ext.uppercased()) files"
+        let noun = best.value.labelNoun ?? ".\(best.value.ext.uppercased()) files"
+        // Use a real filename keyword shared by ALL files in the group (never an internal category string like "invoice receipt").
+        let keywordSets = best.value.fileNames.map { name -> Set<String> in
+            let stem = (name as NSString).deletingPathExtension.lowercased()
+            return Set(stem.split { !$0.isLetter }.map(String.init).filter { $0.count >= 3 && !Self.stopWords.contains($0) })
+        }
+        let sharedKeyword = keywordSets.dropFirst().reduce(keywordSets.first ?? Set<String>()) { $0.intersection($1) }.sorted().first
+        let topSourceFolder = best.value.sourceFolderCounts.max(by: {
+            $0.value != $1.value ? $0.value < $1.value : $0.key > $1.key
+        })?.key
         return RuleSuggestion(
             signature: best.key,
             fileExtension: best.value.ext,
-            sharedKeyword: best.value.keyword,
+            sharedKeyword: sharedKeyword,
+            sourceFolder: topSourceFolder,
             destinationFolder: best.value.folder,
-            matchCount: best.value.count,
-            reason: "You moved \(best.value.count) \(noun) to \(folderName). Do this for new ones?"
+            matchCount: best.value.fileNames.count,
+            reason: "You moved \(best.value.fileNames.count) \(noun) to \(folderName). Do this for new ones?"
         )
     }
 
-    public func dismiss(signature: String, reason: String = "dont_suggest") {
-        let now = Date().timeIntervalSince1970
+    private static func friendlyCategoryNoun(_ category: String) -> String {
+        switch category {
+        case "invoice_receipt": return "invoices"
+        case "tax_return": return "tax returns"
+        case "bank_doc": return "bank statements"
+        case "resume": return "resumes"
+        case "contract": return "contracts"
+        case "travel": return "travel docs"
+        default: return category.replacingOccurrences(of: "_", with: " ") + "s"
+        }
+    }
+
+    public func dismiss(signature: String, reason: String = "dont_suggest", now: Date = Date()) {
+        let nowTs = now.timeIntervalSince1970
         _ = try? database.write { db in
-            try db.execute(sql: "INSERT OR REPLACE INTO suggested_rule_dismissals (signature, reason, dismissed_at) VALUES (?, ?, ?)", arguments: [signature, reason, now])
+            try db.execute(sql: "INSERT OR REPLACE INTO suggested_rule_dismissals (signature, reason, dismissed_at) VALUES (?, ?, ?)", arguments: [signature, reason, nowTs])
+        }
+        if reason == "not_now" {
+            try? database.setSetting(String(nowTs + 86_400), forKey: Self.notNowUntilKey)
         }
     }
 
     public func clearDismissals() {
         _ = try? database.write { db in
             try db.execute(sql: "DELETE FROM suggested_rule_dismissals")
+            try db.execute(sql: "DELETE FROM settings WHERE key = ?", arguments: [Self.notNowUntilKey])
         }
     }
 }

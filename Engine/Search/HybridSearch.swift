@@ -176,14 +176,23 @@ public struct HybridSearch: Sendable {
         let orderedIDs = scores.keys.sorted { scores[$0]! > scores[$1]! }
         let topIDs = Array(orderedIDs.prefix(limit))
         return try database.queue.read { db in
+            let placeholders = Array(repeating: "?", count: topIDs.count).joined(separator: ",")
+            let fetched = try Row.fetchAll(db, sql: """
+                SELECT c.id AS chunk_id, c.file_id, c.text_content, c.page_number, c.media_timestamp_ms,
+                       c.line_start, c.line_end, f.file_name, f.current_path, f.file_extension, f.modified_at
+                FROM chunks c JOIN files f ON f.id = c.file_id
+                WHERE c.id IN (\(placeholders)) AND f.is_deleted = 0
+                """, arguments: StatementArguments(topIDs))
+            var byChunkID: [String: Row] = [:]
+            byChunkID.reserveCapacity(fetched.count)
+            for row in fetched {
+                let id: String = row["chunk_id"]
+                byChunkID[id] = row
+            }
             var results: [Result] = []
+            results.reserveCapacity(topIDs.count)
             for chunkID in topIDs {
-                guard let row = try Row.fetchOne(db, sql: """
-                    SELECT c.id AS chunk_id, c.file_id, c.text_content, c.page_number, c.media_timestamp_ms,
-                           c.line_start, c.line_end, f.file_name, f.current_path, f.file_extension, f.modified_at
-                    FROM chunks c JOIN files f ON f.id = c.file_id
-                    WHERE c.id = ? AND f.is_deleted = 0
-                    """, arguments: [chunkID]) else {
+                guard let row = byChunkID[chunkID] else {
                     continue
                 }
                 // Candidate sets are tiny (limit * 2 per leg), so predicates apply in

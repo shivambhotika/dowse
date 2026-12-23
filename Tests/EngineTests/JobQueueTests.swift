@@ -253,10 +253,10 @@ struct FolderWatcherTests {
         let leaked = events.withLock {
             $0.filter { path in
                 let p = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
-                return p != resolvedRoot && p != root.path && !p.hasSuffix("/.git") && !p.contains("/.git/")
+                return p != resolvedRoot && p != root.path
             }
         }
-        #expect(leaked.isEmpty)
+        #expect(leaked.isEmpty, "Excluded paths leaked: \(leaked)")
     }
 }
 

@@ -272,6 +272,7 @@ struct UndoSheetContainer: View {
 struct FirstRunContainer: View {
     @ObservedObject var state: DowseAppState
     let onFinish: () -> Void
+    var onCancel: (() -> Void)? = nil
 
     @State private var step = 1
     @AppStorage("dowse.firstRunStep") private var savedStep = 1
@@ -307,6 +308,7 @@ struct FirstRunContainer: View {
                 hotkeyConflict = nil
             },
             onFinish: finish,
+            onCancel: onCancel,
             askRuntime: state.askTierLabel,
             semanticAvailable: AppleNaturalLanguageEmbeddingProvider.isNativeEmbeddingAvailable,
             setupError: setupError

@@ -75,8 +75,7 @@ struct DowseApp: App {
         .commands {
             CommandGroup(replacing: .help) {
                 Button("Run Setup Again") {
-                    guard let state = AppServices.state else { return }
-                    try? state.database.setSetting("0", forKey: "hasCompletedFirstRun")
+                    guard AppServices.state != nil else { return }
                     UserDefaults.standard.set(1, forKey: "dowse.firstRunStep")
                     NotificationCenter.default.post(name: .dowseOpenFirstRun, object: nil)
                 }
@@ -689,6 +688,7 @@ struct DowseMainWindow: View {
     @ObservedObject var state: DowseAppState
     @State private var selection: SidebarItem?
     @State private var showingFirstRun = false
+    @State private var isRerunningSetup = false
 
     init(state: DowseAppState, selection: SidebarItem = .inbox) {
         self.state = state
@@ -724,15 +724,24 @@ struct DowseMainWindow: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .dowseOpenFirstRun)) { _ in
+            isRerunningSetup = (try? state.database.setting(forKey: "hasCompletedFirstRun")) == "1"
             showingFirstRun = true
         }
         .onReceive(NotificationCenter.default.publisher(for: .dowseOpenRules)) { _ in
             selection = .rules
         }
         .sheet(isPresented: $showingFirstRun) {
-            FirstRunContainer(state: state) {
-                showingFirstRun = false
-            }
+            FirstRunContainer(
+                state: state,
+                onFinish: {
+                    showingFirstRun = false
+                    isRerunningSetup = false
+                },
+                onCancel: isRerunningSetup ? {
+                    showingFirstRun = false
+                    isRerunningSetup = false
+                } : nil
+            )
         }
     }
 }

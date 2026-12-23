@@ -308,4 +308,106 @@ struct Round4Part1Tests {
         #expect(resolved[1].fileName == "missing.pdf")
         #expect(resolved[1].isAvailable == false)
     }
+
+    // MARK: - Review Fix #2, #3, #4: Not Now daily limit, tie-break, nil file_id id_proof, real source folder, no fake keyword
+
+    @Test("Review #2/#3/#4: Not Now blocks all suggestions for 24h, nil file_id id_proof suppressed, real source folder")
+    func reviewFixesRuleSuggestions() throws {
+        let (root, db, ledger) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let now = Date()
+        let scansDir = root.appendingPathComponent("Scans", isDirectory: true)
+        let idsDir = root.appendingPathComponent("IDs", isDirectory: true)
+        let finDir = root.appendingPathComponent("Finance", isDirectory: true)
+        let archDir = root.appendingPathComponent("Archive", isDirectory: true)
+        for d in [scansDir, idsDir, finDir, archDir] {
+            try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        }
+
+        // 3 front-N.jpg IDs moved with file_id=nil (how ActionLedger records moves)
+        for i in 1...3 {
+            let src = scansDir.appendingPathComponent("front-\(i).jpg")
+            let dst = idsDir.appendingPathComponent("front-\(i).jpg")
+            try touch(src, contents: "id-\(i)")
+            try insertFile(db: db, id: "id-front-\(i)", path: src.path, createdAt: now.timeIntervalSince1970, category: "id_proof")
+            _ = try ledger.executeMoves([MovePlan(source: src, destination: dst)], intentDescription: "Move front-\(i).jpg")
+            // Update indexed path to destination like watcher does
+            try db.write { d in
+                try d.execute(sql: "UPDATE files SET current_path = ? WHERE id = ?", arguments: [dst.path, "id-front-\(i)"])
+            }
+        }
+        let engine = RuleSuggestionEngine(database: db)
+        #expect(engine.suggest(from: engine.buildMoveRecords(now: now), now: now) == nil)
+
+        // Two equal-count groups (3 receipts -> Finance, 3 memos -> Archive) from Scans
+        for i in 1...3 {
+            let srcA = scansDir.appendingPathComponent("receipt-\(i).pdf")
+            let dstA = finDir.appendingPathComponent("receipt-\(i).pdf")
+            try touch(srcA, contents: "r-\(i)")
+            try insertFile(db: db, id: "rec-\(i)", path: srcA.path, createdAt: now.timeIntervalSince1970, category: "invoice_receipt")
+            _ = try ledger.executeMoves([MovePlan(source: srcA, destination: dstA)], intentDescription: "Move receipt-\(i).pdf")
+            try db.write { d in try d.execute(sql: "UPDATE files SET current_path = ? WHERE id = ?", arguments: [dstA.path, "rec-\(i)"]) }
+
+            let srcB = scansDir.appendingPathComponent("memo-\(i).pdf")
+            let dstB = archDir.appendingPathComponent("memo-\(i).pdf")
+            try touch(srcB, contents: "m-\(i)")
+            try insertFile(db: db, id: "mem-\(i)", path: srcB.path, createdAt: now.timeIntervalSince1970)
+            _ = try ledger.executeMoves([MovePlan(source: srcB, destination: dstB)], intentDescription: "Move memo-\(i).pdf")
+            try db.write { d in try d.execute(sql: "UPDATE files SET current_path = ? WHERE id = ?", arguments: [dstB.path, "mem-\(i)"]) }
+        }
+
+        let first = try #require(engine.suggest(from: engine.buildMoveRecords(now: now), now: now))
+        let second = try #require(engine.suggest(from: engine.buildMoveRecords(now: now), now: now))
+        // Equal counts deterministically pick the same suggestion.
+        #expect(first.signature == second.signature)
+        #expect(first.sourceFolder == scansDir.path)
+        // Never use internal category string "invoice receipt" as Contains text.
+        #expect(first.sharedKeyword != "invoice receipt")
+
+        // Pressing Not Now suppresses ALL new suggestions for 24h (even after reopening DB).
+        engine.dismiss(signature: first.signature, reason: "not_now", now: now)
+        let reopened = try BrainDatabase(path: root.appendingPathComponent("brain.sqlite").path)
+        let rEngine = RuleSuggestionEngine(database: reopened)
+        #expect(rEngine.suggest(from: rEngine.buildMoveRecords(now: now), now: now) == nil)
+        #expect(rEngine.suggest(from: rEngine.buildMoveRecords(now: now.addingTimeInterval(25 * 3600)), now: now.addingTimeInterval(25 * 3600)) != nil)
+    }
+
+    // MARK: - Review Fix #6: Cleanup totals exclude Keep verdict files
+
+    @Test("Review #6: Cleanup totalReclaimableBytes leaves out Keep verdict files")
+    func reviewFixCleanupTotalsExcludeKeep() {
+        let now = Date().timeIntervalSince1970 - 100 * 86_400
+        let passportShot = CleanupAnalyzer.CleanupFile(id: "s1", path: "/tmp/Screenshot passport.png", fileName: "Screenshot passport.png", byteSize: 5_000, modifiedAt: now, createdAt: now, category: "id_proof")
+        let normalShot = CleanupAnalyzer.CleanupFile(id: "s2", path: "/tmp/Screenshot 2025-01-01.png", fileName: "Screenshot 2025-01-01.png", byteSize: 2_000, modifiedAt: now, createdAt: now)
+        let findings = CleanupAnalyzer.Findings(duplicateGroups: [], redundantInstallers: [], oldScreenshots: [passportShot, normalShot])
+        #expect(findings.totalReclaimableBytes == 2_000)
+    }
+
+    // MARK: - Review Fix #7: added_at drives cooldown instead of file creation date
+
+    @Test("Review #7: old file downloaded today is held by cooldown using added_at")
+    func reviewFixAddedAtCooldown() throws {
+        let (root, db, _) = try makeTempEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let now = Date()
+        let oneYearAgo = now.timeIntervalSince1970 - 365 * 86_400
+        let tenDaysAgo = now.timeIntervalSince1970 - 10 * 86_400
+        let today = now.timeIntervalSince1970
+
+        let downloadedToday = root.appendingPathComponent("Downloads/old-report-today.pdf")
+        let downloadedEarlier = root.appendingPathComponent("Downloads/old-report-earlier.pdf")
+        try touch(downloadedToday); try touch(downloadedEarlier)
+
+        try insertFile(db: db, id: "today", path: downloadedToday.path, createdAt: oneYearAgo, modifiedAt: oneYearAgo, category: "invoice_receipt")
+        try insertFile(db: db, id: "earlier", path: downloadedEarlier.path, createdAt: oneYearAgo, modifiedAt: oneYearAgo, category: "invoice_receipt")
+        try db.write { d in
+            try d.execute(sql: "UPDATE files SET added_at = ? WHERE id = 'today'", arguments: [today])
+            try d.execute(sql: "UPDATE files SET added_at = ? WHERE id = 'earlier'", arguments: [tenDaysAgo])
+        }
+
+        let triage = ProactiveEngine(database: db).inboxTriageSuggestions(cooldownDays: 3, now: now)
+        #expect(triage.map(\.fileID) == ["earlier"])
+    }
 }

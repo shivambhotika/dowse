@@ -30,6 +30,7 @@ public struct FirstRunView: View {
     let onStart: () -> Void
     let onChangeHotkey: () -> Void
     let onFinish: () -> Void
+    var onCancel: (() -> Void)?
     var askRuntime: String
     var semanticAvailable: Bool
     var setupError: String?
@@ -44,6 +45,7 @@ public struct FirstRunView: View {
         onStart: @escaping () -> Void,
         onChangeHotkey: @escaping () -> Void,
         onFinish: @escaping () -> Void,
+        onCancel: (() -> Void)? = nil,
         askRuntime: String = "Local cited extraction",
         semanticAvailable: Bool = true,
         setupError: String? = nil
@@ -57,6 +59,7 @@ public struct FirstRunView: View {
         self.onStart = onStart
         self.onChangeHotkey = onChangeHotkey
         self.onFinish = onFinish
+        self.onCancel = onCancel
         self.askRuntime = askRuntime
         self.semanticAvailable = semanticAvailable
         self.setupError = setupError
@@ -90,6 +93,7 @@ public struct FirstRunView: View {
 
             Divider().padding(.bottom, 15)
             HStack {
+                if let onCancel { Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction) }
                 if step > 1 { Button("Back") { step -= 1 } }
                 Spacer()
                 Button(step == 3 ? (folders.contains(where: \.isIncluded) ? "Start Indexing" : "Open Dowse") : "Continue") {

@@ -79,7 +79,7 @@ public struct ProactiveEngine: Sendable {
         let excludedJSON = (try? JSONEncoder().encode(excludingIDs.sorted())).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
         let rows: [RowData] = (try? database.queue.read { db in
             try Row.fetchAll(db, sql: """
-                SELECT f.id, f.file_name, f.current_path, e.category, f.created_at
+                SELECT f.id, f.file_name, f.current_path, e.category, COALESCE(f.added_at, f.created_at) AS effective_added_at
                 FROM files f
                 JOIN file_entities e ON e.file_id = f.id AND e.entity_type = 'doc_type'
                 WHERE f.is_deleted = 0
@@ -89,7 +89,7 @@ public struct ProactiveEngine: Sendable {
                   AND lower(f.current_path) NOT LIKE '%/third_party/%'
                   AND lower(f.current_path) NOT LIKE '%/vendor/%'
                   AND e.category IN ('tax_return', 'invoice_receipt', 'bank_doc', 'id_proof', 'resume', 'contract', 'travel', 'credentials')
-                  AND f.created_at <= ?
+                  AND COALESCE(f.added_at, f.created_at) <= ?
                   AND f.id NOT IN (SELECT value FROM json_each(?))
                 GROUP BY f.id
                 ORDER BY f.modified_at DESC
@@ -99,7 +99,7 @@ public struct ProactiveEngine: Sendable {
                     name: row["file_name"],
                     path: row["current_path"],
                     category: row["category"],
-                    createdAt: row["created_at"]
+                    createdAt: row["effective_added_at"]
                 )
             }
         }) ?? []
