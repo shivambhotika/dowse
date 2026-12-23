@@ -31,7 +31,7 @@ struct HistoryView: View {
                 Spacer()
                 Picker("History type", selection: $showingAgents) {
                     Text("File Actions").tag(false)
-                    Text("MCP Agent Calls").tag(true)
+                    Text("Agent Calls").tag(true)
                 }
                 .labelsHidden().pickerStyle(.segmented).frame(width: 230)
             }
@@ -59,8 +59,8 @@ struct HistoryView: View {
                 Spacer()
                 HStack {
                     Spacer()
-                    Text("Nothing yet.")
-                        .foregroundStyle(.tertiary)
+                    ContentUnavailableView("No changes yet", systemImage: "clock.arrow.circlepath",
+                                           description: Text("Moves, renames and Trash will be listed here, each with an undo."))
                     Spacer()
                 }
                 Spacer()

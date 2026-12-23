@@ -44,10 +44,13 @@ public enum AnswerCardExtractor {
     private static let sensitiveCategories: Set<String> = [
         "id_proof", "credentials", "bank_doc", "tax_return"
     ]
-    private static let sensitiveKeywords: [String] = [
-        "aadhaar", "aadhar", "adhar", "passport", "driverslicense", "driver license",
-        "1password", "emergency kit", "recovery", "password", "passkey", "cheque",
-        "gstr", "gst", "itr", "form16", "bank statement", "account number"
+    /// Matched against whole words so "itr" doesn't flag "arbitration".
+    private static let sensitiveWords: Set<String> = [
+        "aadhaar", "aadhar", "adhar", "passport", "driverslicense", "1password", "recovery",
+        "password", "passwords", "passkey", "passkeys", "cheque", "gst", "itr", "form16"
+    ]
+    private static let sensitivePhrases: [String] = [
+        "driver license", "drivers license", "driving license", "emergency kit", "bank statement", "account number"
     ]
 
     /// True when a file should be excluded from opening-state recents and redacted
@@ -56,123 +59,157 @@ public enum AnswerCardExtractor {
         if let cat = category?.lowercased(), sensitiveCategories.contains(cat) {
             return true
         }
-        let haystack = (fileName + " " + path).lowercased()
-        return sensitiveKeywords.contains { haystack.contains($0) }
+        let text = fileName + " " + path
+        // Both forms: "ShivaDriversLicense" splits into words, "GSTR3B" must stay whole.
+        let words = FactFinder.words(in: text) + UnifiedSearch.tokenize(text)
+        if words.contains(where: { word in
+            sensitiveWords.contains(word)
+                || word.hasPrefix("gstr")
+                || (word.hasPrefix("itr") && word.dropFirst(3).allSatisfy(\.isNumber))
+        }) {
+            return true
+        }
+        let joined = " " + words.joined(separator: " ") + " "
+        return sensitivePhrases.contains { joined.contains(" \($0) ") }
     }
 
-    private static let sensitiveValueTerms: [String] = [
+    private static let sensitiveValueTerms = [
         "password", "account number", "account no", "routing", "ifsc", "recovery code",
-        "secret", "passcode", "pin ", "ssn", "passport number", "aadhaar number", "aadhar number"
+        "secret", "passcode", "pin", "ssn", "passport number", "aadhaar number", "aadhar number"
     ]
 
-    /// Extracts an AnswerCard strictly when a date, currency amount, or reference number
-    /// appears directly in a retrieved passage matching the query's intent.
-    public static func extract(query: String, passages: [RetrievedChunk]) -> AnswerCard? {
-        let qLower = query.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !qLower.isEmpty, !passages.isEmpty else { return nil }
-        let qTokens = Set(UnifiedSearch.tokenize(qLower)).filter { $0.count >= 2 }
-        guard !qTokens.isEmpty else { return nil }
+    /// What the person is asking for, and which words must sit beside a value before Dowse
+    /// presents it as the answer. Entries are word prefixes, so "expir" covers "expires".
+    private struct Intent: Sendable {
+        let kind: TextFact.Kind
+        let asked: [String]
+        let evidence: [String]
+        /// Words that claim a value for something else: in "ends on 30 April unless a renewal
+        /// is agreed" the date belongs to "ends", not to the renewal.
+        var claims: [String] = []
+        let label: @Sendable (_ sentenceWords: [String]) -> String
+    }
 
-        let wantsDate = ["renewal", "expiry", "expire", "expires", "expiration", "due", "deadline", "notice", "when", "date"]
-            .contains { qLower.contains($0) }
-        let wantsAmount = ["total", "amount", "cost", "price", "rent", "invoice", "due", "paid", "fee", "balance", "bill", "how much"]
-            .contains { qLower.contains($0) }
-        let wantsRef = ["invoice", "reference", "ref", "order", "policy", "number", "id", "confirmation", "booking", "pnr"]
-            .contains { qLower.contains($0) }
+    private static let dateClaims = [
+        "start", "starts", "started", "begin", "begins", "commences", "end", "ends", "ended", "terminates", "issued", "signed", "dated"
+    ]
 
-        guard wantsDate || wantsAmount || wantsRef else { return nil }
+    private static let intents: [Intent] = [
+        Intent(kind: .date, asked: ["renew"], evidence: ["renew", "due"], claims: dateClaims + ["expir"]) { words in
+            words.contains("notice") ? "Renewal notice due" : "Renewal date"
+        },
+        Intent(kind: .date, asked: ["expir", "valid"], evidence: ["expir", "valid"], claims: dateClaims) { _ in "Expires" },
+        Intent(kind: .date, asked: ["due", "deadline"], evidence: ["due", "deadline"], claims: dateClaims + ["expir"]) { words in
+            words.contains("payment") ? "Payment due" : "Due date"
+        },
+        Intent(kind: .amount, asked: ["rent"], evidence: ["rent"], claims: ["deposit", "fee", "fees"]) { words in
+            words.contains("monthly") || words.contains("month") ? "Monthly rent" : "Rent"
+        },
+        Intent(kind: .amount, asked: ["total", "amount", "cost", "price", "much", "paid"],
+               evidence: ["total", "amount", "cost", "price", "paid"]) { words in
+            words.contains("total") ? "Total" : words.contains("paid") ? "Amount paid" : "Amount"
+        },
+        Intent(kind: .amount, asked: ["balance"], evidence: ["balance"]) { _ in "Balance" },
+        Intent(kind: .amount, asked: ["fee", "fees"], evidence: ["fee", "fees"]) { _ in "Fee" },
+        Intent(kind: .reference, asked: ["reference", "ref", "number", "policy", "order", "booking", "pnr"], evidence: []) { _ in
+            "Reference"
+        }
+    ]
 
-        // Pick the passage with highest query-token overlap.
-        let scored: [(chunk: RetrievedChunk, overlap: Int)] = passages.compactMap { chunk in
-            let hay = (chunk.fileName + " " + chunk.text).lowercased()
-            let overlap = qTokens.filter { hay.contains($0) }.count
-            return overlap > 0 ? (chunk, overlap) : nil
-        }.sorted { $0.overlap > $1.overlap }
+    /// Words that describe the kind of answer rather than its subject.
+    private static let fillerWords: Set<String> = [
+        "what", "when", "where", "which", "is", "are", "was", "the", "my", "our", "a", "an", "of", "for", "in", "on",
+        "to", "do", "does", "how", "much", "date", "notice", "monthly", "month", "amount", "number", "i", "it", "invoice"
+    ]
 
-        guard let best = scored.first?.chunk else { return nil }
-        let text = best.text
-        let lower = text.lowercased()
-        let isSensitive = isSensitiveDocument(fileName: best.fileName, path: best.path)
-            || sensitiveValueTerms.contains { lower.contains($0) }
+    /// Extracts an AnswerCard only when a value sits in the same sentence as the thing asked
+    /// about, in a passage or file that is about the subject. Two different values that fit
+    /// equally well mean the answer is unclear, so no card is shown.
+    public static func extract(
+        query: String,
+        passages: [RetrievedChunk],
+        sensitiveFileIDs: Set<String> = []
+    ) -> AnswerCard? {
+        let queryWords = FactFinder.words(in: query)
+        guard !queryWords.isEmpty else { return nil }
 
-        if wantsDate {
-            if let dateMatch = firstMatch(in: text, patterns: [
-                #"\b\d{1,2}(?:st|nd|rd|th)?\s+(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\s+\d{4}\b"#,
-                #"\b(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}\b"#,
-                #"\b\d{4}-\d{2}-\d{2}\b"#
-            ]) {
-                let label: String
-                if qLower.contains("renewal") || lower.contains("renewal") { label = "Renewal notice due" }
-                else if qLower.contains("expir") || lower.contains("expir") { label = "Expires" }
-                else if qLower.contains("payment") || lower.contains("payment") { label = "Payment due" }
-                else { label = "Due date" }
+        for intent in intents where queryWords.contains(where: { matches($0, any: intent.asked) }) {
+            let subject = queryWords.filter { !fillerWords.contains($0) && !matches($0, any: intent.asked) }
+            let candidates = passages.compactMap { chunk -> (chunk: RetrievedChunk, fact: TextFact, label: String, score: Int)? in
+                let documentWords = FactFinder.words(in: chunk.text) + UnifiedSearch.tokenize(chunk.fileName)
+                guard subject.allSatisfy({ word in documentWords.contains { $0.hasPrefix(word) } }),
+                      let found = clearFact(for: intent, subject: subject, in: chunk.text) else { return nil }
+                return (chunk, found.fact, found.label, found.score)
+            }
+            // Passages are ranked, so the first file with an answer is the one to use, but all
+            // of its pages count: a rival value on another page makes the answer unclear.
+            if let fileID = candidates.first?.chunk.fileID {
+                let sameFile = candidates.filter { $0.chunk.fileID == fileID }
+                let best = sameFile.map(\.score).max() ?? 0
+                let top = sameFile.filter { $0.score == best }
+                guard let (chunk, fact, label, _) = top.first, Set(top.map(\.fact.normalized)).count == 1 else { return nil }
+                let sentence = " " + FactFinder.words(in: fact.sentence).joined(separator: " ") + " "
+                let isSensitive = sensitiveFileIDs.contains(chunk.fileID)
+                    || isSensitiveDocument(fileName: chunk.fileName, path: chunk.path)
+                    || sensitiveValueTerms.contains { sentence.contains(" \($0) ") }
                 return AnswerCard(
                     label: label,
-                    value: dateMatch,
-                    fileID: best.fileID,
-                    fileName: best.fileName,
-                    path: best.path,
-                    pageNumber: best.pageNumber,
-                    lineStart: best.lineStart,
-                    mediaTimestampMs: best.mediaTimestampMs,
-                    passage: String(text.prefix(320)),
+                    value: fact.text,
+                    fileID: chunk.fileID,
+                    fileName: chunk.fileName,
+                    path: chunk.path,
+                    pageNumber: chunk.pageNumber,
+                    lineStart: chunk.lineStart,
+                    mediaTimestampMs: chunk.mediaTimestampMs,
+                    passage: String(fact.sentence.prefix(320)),
                     isSensitive: isSensitive
                 )
             }
         }
-
-        if wantsAmount {
-            if let amount = firstMatch(in: text, patterns: [
-                #"[₹$€£]\s?\d[\d,]*(?:\.\d{2})?"#
-            ]) {
-                let label = lower.contains("rent") ? "Monthly rent" : (lower.contains("total") ? "Total due" : "Amount")
-                return AnswerCard(
-                    label: label,
-                    value: amount,
-                    fileID: best.fileID,
-                    fileName: best.fileName,
-                    path: best.path,
-                    pageNumber: best.pageNumber,
-                    lineStart: best.lineStart,
-                    mediaTimestampMs: best.mediaTimestampMs,
-                    passage: String(text.prefix(320)),
-                    isSensitive: isSensitive
-                )
-            }
-        }
-
-        if wantsRef {
-            if let ref = firstMatch(in: text, patterns: [
-                #"\b(?:INV|REF|POL|ORD|PNR)[- ]?[A-Z0-9]{4,14}\b"#
-            ]) {
-                return AnswerCard(
-                    label: "Reference",
-                    value: ref,
-                    fileID: best.fileID,
-                    fileName: best.fileName,
-                    path: best.path,
-                    pageNumber: best.pageNumber,
-                    lineStart: best.lineStart,
-                    mediaTimestampMs: best.mediaTimestampMs,
-                    passage: String(text.prefix(320)),
-                    isSensitive: isSensitive
-                )
-            }
-        }
-
         return nil
     }
 
-    private static func firstMatch(in text: String, patterns: [String]) -> String? {
-        let ns = text as NSString
-        let range = NSRange(location: 0, length: ns.length)
-        for pattern in patterns {
-            if let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
-               let m = re.firstMatch(in: text, range: range) {
-                return ns.substring(with: m.range).trimmingCharacters(in: .whitespacesAndNewlines)
+    private static func matches(_ word: String, any stems: [String]) -> Bool {
+        // Short stems match whole words only: "rent" isn't "rental", "due" isn't "duel".
+        stems.contains { $0.count >= 5 ? word.hasPrefix($0) : word == $0 }
+    }
+
+    private static func clearFact(for intent: Intent, subject: [String], in text: String) -> (fact: TextFact, label: String, score: Int)? {
+        var best: (fact: TextFact, label: String, score: Int)?
+        var isTied = false
+        for sentence in FactFinder.sentences(in: text) {
+            let words = FactFinder.words(in: sentence)
+            guard intent.evidence.isEmpty || words.contains(where: { matches($0, any: intent.evidence) }) else { continue }
+            let facts = FactFinder.facts(inSentence: sentence, kinds: [intent.kind])
+                .filter { !isClaimed($0, by: intent, in: sentence) }
+            guard let fact = nearest(facts, to: intent.evidence, in: sentence) else { continue }
+            let score = Set(subject).intersection(words).count
+            if let current = best, score <= current.score {
+                if score == current.score, fact.normalized != current.fact.normalized { isTied = true }
+            } else {
+                best = (fact, intent.label(words), score)
+                isTied = false
             }
         }
-        return nil
+        return isTied ? nil : best
+    }
+
+    /// True when the last relevant word before the value ties it to something not asked about.
+    private static func isClaimed(_ fact: TextFact, by intent: Intent, in sentence: String) -> Bool {
+        guard !intent.claims.isEmpty else { return false }
+        let before = FactFinder.words(in: (sentence as NSString).substring(to: min(fact.offset, (sentence as NSString).length)))
+        let last = before.last { matches($0, any: intent.evidence) || matches($0, any: intent.claims) }
+        return last.map { !matches($0, any: intent.evidence) } ?? false
+    }
+
+    /// "Lease starts 1 February 2026 and expires 31 January 2027": the date wanted is the one
+    /// after "expires", so values following the evidence word win over those before it.
+    private static func nearest(_ facts: [TextFact], to stems: [String], in sentence: String) -> TextFact? {
+        guard facts.count > 1, !stems.isEmpty else { return facts.first }
+        let lower = sentence.lowercased() as NSString
+        let anchors = stems.map { lower.range(of: $0).location }.filter { $0 != NSNotFound }
+        guard let anchor = anchors.min() else { return facts.first }
+        return facts.first { $0.offset >= anchor } ?? facts.last
     }
 }
 
@@ -201,134 +238,30 @@ public enum FriendlyLocation {
     }
 }
 
-/// Generates one short, truthful reason for the best match based on real ranking signals.
+/// One short, truthful reason for the best match. It only names words that are really in the
+/// matched text: a passage can match on "lease" alone when the query was "lease renewal".
 public enum BestMatchReason {
     public static func describe(hit: UnifiedSearch.Hit, query: String) -> String {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let page = hit.pageNumber, !trimmed.isEmpty {
-            return "Page \(page) mentions \(trimmed)"
-        }
-        if let line = hit.lineStart, !trimmed.isEmpty {
-            return "Line \(line) mentions \(trimmed)"
-        }
-        if !hit.matchedConcepts.isEmpty {
-            return "Matches \(hit.matchedConcepts[0]) document"
-        }
-        if !hit.matchRanges.isEmpty {
-            return "Filename matches \(trimmed)"
-        }
-        if hit.matchKind == "content", !trimmed.isEmpty {
-            return "Text mentions \(trimmed)"
-        }
-        return "Closest match in index"
-    }
-}
-
-/// Pure, testable editing model for `>` Do mode.
-/// Ensures users explicitly review/edit files before execution and recalculates conflicts on every edit.
-public struct DoChoreEditor: Sendable, Equatable {
-    public struct Row: Sendable, Identifiable, Equatable {
-        public var id: String { sourceURL.path }
-        public let sourceURL: URL
-        public var included: Bool
-        public var proposedName: String
-        public var warning: String?
-
-        public var originalName: String { sourceURL.lastPathComponent }
-    }
-
-    public let verb: String
-    public var destination: URL
-    public var rows: [Row]
-    public var warnings: [String] = []
-
-    public init(verb: String, destination: URL, rows: [Row]) {
-        self.verb = verb
-        self.destination = destination
-        self.rows = rows
-        recalculate()
-    }
-
-    public init(preview: ChorePreview) {
-        self.verb = preview.verb
-        self.destination = URL(fileURLWithPath: preview.outputLocation, isDirectory: true)
-        self.rows = preview.rows.map { r in
-            let src = URL(fileURLWithPath: r.sourcePath)
-            let proposed = URL(fileURLWithPath: r.resultPath).lastPathComponent
-            return Row(sourceURL: src, included: true, proposedName: proposed, warning: nil)
-        }
-        recalculate()
-    }
-
-    public var includedRows: [Row] {
-        rows.filter(\.included)
-    }
-
-    public var includedCount: Int {
-        includedRows.count
-    }
-
-    public var specificUndoLabel: String {
-        let count = includedCount
-        let noun = count == 1 ? "file" : "files"
-        switch verb.lowercased() {
-        case "rename": return "Undo renaming \(count) \(noun)"
-        case "move": return "Undo moving \(count) \(noun)"
-        case "zip": return "Undo zipping \(count) \(noun)"
-        case "merge pdfs": return "Undo merging \(count) \(noun)"
-        case "convert images": return "Undo converting \(count) \(noun)"
-        case "compress images": return "Undo compressing \(count) \(noun)"
-        default: return "Undo \(verb.lowercased()) (\(count) \(noun))"
-        }
-    }
-
-    public mutating func toggleInclude(id: String) {
-        guard let idx = rows.firstIndex(where: { $0.id == id }) else { return }
-        rows[idx].included.toggle()
-        recalculate()
-    }
-
-    public mutating func updateProposedName(id: String, newName: String) {
-        guard let idx = rows.firstIndex(where: { $0.id == id }) else { return }
-        rows[idx].proposedName = newName
-        recalculate()
-    }
-
-    public mutating func updateDestination(_ newDestination: URL) {
-        self.destination = newDestination
-        recalculate()
-    }
-
-    public mutating func recalculate() {
-        var newWarnings: [String] = []
-        var nameCounts: [String: Int] = [:]
-        for i in rows.indices {
-            rows[i].warning = nil
-            guard rows[i].included else { continue }
-            let clean = rows[i].proposedName.trimmingCharacters(in: .whitespacesAndNewlines)
-            if clean.isEmpty {
-                rows[i].warning = "Name cannot be empty"
-                newWarnings.append("\(rows[i].originalName): empty target name")
-                continue
+        let place = hit.pageNumber.map { "Page \($0)" } ?? hit.lineStart.map { "Line \($0)" } ?? "Text"
+        let words = FactFinder.words(in: query)
+        if !hit.snippet.isEmpty, !words.isEmpty {
+            let phrase = words.joined(separator: " ")
+            let snippetWords = FactFinder.words(in: hit.snippet)
+            if (" " + snippetWords.joined(separator: " ")).contains(" " + phrase) {
+                return "\(place) mentions “\(phrase)”"
             }
-            let targetKey = clean.lowercased()
-            nameCounts[targetKey, default: 0] += 1
-
-            let targetURL = destination.appendingPathComponent(clean)
-            if targetURL.path != rows[i].sourceURL.path && FileManager.default.fileExists(atPath: targetURL.path) {
-                rows[i].warning = "Already exists in destination"
-                newWarnings.append("\(clean) already exists in \(destination.lastPathComponent)")
+            var seen = Set<String>()
+            let found = words.filter { word in
+                word.count > 2 && seen.insert(word).inserted && snippetWords.contains { $0.hasPrefix(word) }
+            }
+            if !found.isEmpty {
+                return "\(place) mentions " + found.prefix(3).map { "“\($0)”" }.joined(separator: ", ")
             }
         }
-        for i in rows.indices where rows[i].included {
-            let key = rows[i].proposedName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if (nameCounts[key] ?? 0) > 1 {
-                rows[i].warning = "Duplicate name in this batch"
-                if !newWarnings.contains(where: { $0.contains(rows[i].proposedName) }) {
-                    newWarnings.append("Duplicate target name: \(rows[i].proposedName)")
-                }
-            }
+        if !hit.matchRanges.isEmpty { return "Filename match" }
+        if hit.matchKind == "concept", let concept = hit.matchedConcepts.first {
+            return "Related to “\(concept)”"
         }
-        self.warnings = newWarnings
+        return hit.snippet.isEmpty ? "Closest match" : "Match in the text"
     }
 }

@@ -16,9 +16,13 @@ public final class DowseAppState: ObservableObject {
     @Published var selectedFileID: String?
     @Published var userMovedSelection = false
     @Published var results: [FileSearchResult] = []
-    @Published var hybridResults: [HybridSearch.Result] = []
+    /// Full search hits behind `results`: dates, snippets, categories and match reasons.
+    @Published private(set) var hitsByID: [String: UnifiedSearch.Hit] = [:]
+    /// Filenames one or two typos away, offered when a search finds nothing.
+    @Published private(set) var closeSuggestions: [String] = []
     @Published var activeTokens: [FilterToken] = []
     @Published var statusText = "0 files · offline"
+    private var pauseReason: String?
     @Published var indexingProgressText = "Idle"
     @Published var searchableCount = 0
     @Published var reclaimableText = ""
@@ -28,13 +32,23 @@ public final class DowseAppState: ObservableObject {
     @Published var showPreview = false
     @Published var answerCard: AnswerCard?
     @Published var openingRecents: [UnifiedSearch.Hit] = []
+    /// The place in a file the preview shows when it isn't the selected row's own match:
+    /// an answer card's source, or another match reached with the stepper.
+    @Published var previewTarget: RetrievedChunk?
+    @Published private(set) var previewMatches: [RetrievedChunk] = []
     @Published var askIsLoading = false
     @Published var askResponse: AskResponse?
-    @Published var doPlan: ChorePlan?
-    @Published var doPreview: ChorePreview?
+    @Published var doEditor: DoChoreEditor?
+    @Published var doSizeChangeBytes: Int64?
+    /// Files a `>` chore will work on, taken from the last search.
+    @Published private(set) var choreCandidates: [URL] = []
+    static let choreFileLimit = 25
     @Published var doError: String?
     @Published var doIsRunning = false
     @Published var lastBatchID: UUID?
+
+    /// Inbox suggestions waiting for a decision; drives the sidebar badge.
+    @Published private(set) var inboxReviewCount = 0
 
     // Folders
     @Published var storedFolders: [StoredWatchedFolder] = []
@@ -67,11 +81,11 @@ public final class DowseAppState: ObservableObject {
 
     public var askTierLabel: String {
         AppleFoundationModelsSupport.isAvailable
-            ? "Apple Intelligence · On-Device"
-            : "Local Cited Extraction · On-Device"
+            ? "Apple Intelligence"
+            : "Quoted from your files"
     }
 
-    public init(storageRoot: URL? = nil) throws {
+    public init(storageRoot: URL? = nil, throttleProbe: ThrottleProbe = .system()) throws {
         let folder: URL
         if let storageRoot {
             folder = storageRoot
@@ -109,7 +123,7 @@ public final class DowseAppState: ObservableObject {
         let coordinator = IndexingCoordinator(
             database: database,
             identityStore: identityStore,
-            throttleProbe: .system(),
+            throttleProbe: throttleProbe,
             exclusions: .defaults
         )
         coordinator.installExtractionPipeline()
@@ -130,6 +144,7 @@ public final class DowseAppState: ObservableObject {
         coordinator.onProgress { [weak self] progress in
             Task { @MainActor in
                 guard let self else { return }
+                self.pauseReason = progress.pauseReason
                 if let reason = progress.pauseReason {
                     self.indexingProgressText = "Paused: \(reason)"
                 } else if progress.queued + progress.processing > 0 {
@@ -144,6 +159,7 @@ public final class DowseAppState: ObservableObject {
         coordinator.start()
         reloadFolders()
         refreshStatus()
+        refreshInboxCount()
         // Keep watched folders fresh on launch (skips unchanged & iCloud dataless files).
         let accessibleRoots = bookmarkStore.resolveWatchRoots().filter(\.isAccessible).map(\.root)
         if !accessibleRoots.isEmpty {
@@ -231,8 +247,13 @@ public final class DowseAppState: ObservableObject {
     }
 
     public func refreshStatus() {
-        searchableCount = (try? searchEngine.searchableFileCount()) ?? 0
-        statusText = "\(DesignSystem.countString(searchableCount, singular: "file")) · offline"
+        let count = (try? searchEngine.searchableFileCount()) ?? 0
+        if count != searchableCount {
+            searchableCount = count
+            refreshInboxCount()
+        }
+        // A paused index explains why something new isn't found yet.
+        statusText = DesignSystem.countString(searchableCount, singular: "file") + (pauseReason.map { " · indexing paused, \($0)" } ?? " · offline")
     }
 
     public func preWarmInference() {
@@ -240,6 +261,7 @@ public final class DowseAppState: ObservableObject {
     }
 
     public func recordInteraction(fileID: String, action: PersonalMemoryStore.Action) {
+        guard !query.isEmpty else { return }
         unifiedSearch.memory.record(query: query, fileID: fileID, action: action)
     }
 
@@ -258,7 +280,8 @@ public final class DowseAppState: ObservableObject {
     private var searchTask: Task<Void, Never>?
     private var askTask: Task<Void, Never>?
     private var choreTask: Task<Void, Never>?
-    private var choreCandidates: [URL] = []
+    private var matchesTask: Task<Void, Never>?
+    private var recentsTask: Task<Void, Never>?
 
     private var semanticEnabled: Bool {
         (try? database.setting(forKey: "semanticSearchEnabled")) != "0"
@@ -274,27 +297,27 @@ public final class DowseAppState: ObservableObject {
         userMovedSelection = false
         askIsLoading = false
         askResponse = nil
-        doPreview = nil
-        doPlan = nil
-        doError = nil
+        previewTarget = nil
+        previewMatches = []
+        closeSuggestions = []
+        clearChore()
 
         guard !query.isEmpty else {
             results = []
-            hybridResults = []
+            hitsByID = [:]
             activeTokens = []
             answerCard = nil
             loadOpeningRecents()
             return
         }
         if query.hasPrefix("?") || query.hasPrefix(">") {
-            if !hybridResults.isEmpty || !results.isEmpty {
-                var seen = Set<String>()
-                let matched = hybridResults.map(\.path) + results.map(\.path)
-                choreCandidates = matched.filter { seen.insert($0).inserted }.map { URL(fileURLWithPath: $0) }
+            if !results.isEmpty {
+                choreCandidates = results.map { URL(fileURLWithPath: $0.path) }
             }
             results = []
-            hybridResults = []
+            hitsByID = [:]
             activeTokens = []
+            answerCard = nil
             return
         }
 
@@ -308,13 +331,13 @@ public final class DowseAppState: ObservableObject {
         }
         if parsed.modifiedAfter != nil {
             let phrase = ["last week", "last month", "today", "yesterday"].first { query.lowercased().contains($0) } ?? "last week"
-            tokens.append(FilterToken(label: "Recent", rawText: phrase))
+            tokens.append(FilterToken(label: phrase.capitalized, rawText: phrase))
         }
         activeTokens = tokens
         answerCard = nil
 
         choreCandidates = []
-        hybridResults = []
+        hitsByID = [:]
         let queryTokens = UnifiedSearch.tokenize(parsed.freeText)
         let rawQueryLower = parsed.freeText.lowercased()
         let syncHits = (try? searchEngine.search(parsed: parsed, limit: 36)) ?? []
@@ -346,21 +369,7 @@ public final class DowseAppState: ObservableObject {
                         matchRanges: hit.matchRanges
                     )
                 }
-                self.hybridResults = outcome.hits.compactMap { hit in
-                    guard hit.matchKind == "content" || !hit.snippet.isEmpty else { return nil }
-                    return HybridSearch.Result(
-                        chunkID: hit.chunkID,
-                        fileID: hit.fileID,
-                        fileName: hit.fileName,
-                        path: hit.path,
-                        snippet: hit.snippet,
-                        pageNumber: hit.pageNumber,
-                        mediaTimestampMs: hit.mediaTimestampMs,
-                        lineStart: hit.lineStart,
-                        lineEnd: nil,
-                        rrfScore: Double(hit.score)
-                    )
-                }
+                self.hitsByID = Dictionary(outcome.hits.map { ($0.fileID, $0) }, uniquingKeysWith: { first, _ in first })
                 // Stable selection over the exact ordered list using shared helper.
                 let resolved = CommandBarSelection.resolve(
                     orderedIDs: outcome.hits.map(\.fileID),
@@ -369,11 +378,20 @@ public final class DowseAppState: ObservableObject {
                 )
                 self.selection = resolved.index
                 self.selectedFileID = resolved.selectedID
+                if outcome.hits.isEmpty {
+                    let names = await unified.closeFileNames(to: parsed.freeText)
+                    guard !Task.isCancelled, currentQuery == self.query else { return }
+                    self.closeSuggestions = names
+                    return
+                }
                 // Extract verified AnswerCard from full passages (never guesses).
                 if !parsed.freeText.isEmpty,
-                   let passages = try? await unified.passages(for: parsed.freeText, limit: 4),
+                   let passages = try? await unified.passages(for: UnifiedSearch.explicitFilterQuery(parsed), limit: 4),
                    !Task.isCancelled, currentQuery == query {
-                    self.answerCard = AnswerCardExtractor.extract(query: parsed.freeText, passages: passages)
+                    let sensitive = Set(outcome.hits.filter {
+                        AnswerCardExtractor.isSensitiveDocument(fileName: $0.fileName, path: $0.path, category: $0.category)
+                    }.map(\.fileID))
+                    self.answerCard = AnswerCardExtractor.extract(query: parsed.freeText, passages: passages, sensitiveFileIDs: sensitive)
                 }
             }
         }
@@ -381,20 +399,40 @@ public final class DowseAppState: ObservableObject {
 
     public func loadOpeningRecents() {
         let unified = unifiedSearch
-        Task {
+        recentsTask?.cancel()
+        recentsTask = Task {
             let all = (try? await unified.search(parsed: ParsedQuery(freeText: "", kindFilter: "all"), limit: 15).hits) ?? []
+            guard !Task.isCancelled else { return }
             let safe = all.filter { !AnswerCardExtractor.isSensitiveDocument(fileName: $0.fileName, path: $0.path, category: $0.category) }
-            self.openingRecents = Array(safe.prefix(3))
+            self.openingRecents = Array(safe.prefix(5))
+        }
+    }
+
+    /// Finds every match inside the previewed file so the preview can step through them.
+    public func loadPreviewMatches(fileID: String?) {
+        matchesTask?.cancel()
+        previewMatches = []
+        guard let fileID, !query.isEmpty, !query.hasPrefix("?"), !query.hasPrefix(">") else { return }
+        let unified = unifiedSearch
+        let currentQuery = query
+        matchesTask = Task {
+            let found = await unified.matches(in: fileID, for: currentQuery)
+            guard !Task.isCancelled, currentQuery == self.query else { return }
+            self.previewMatches = found
+        }
+    }
+
+    public func refreshInboxCount() {
+        let database = database
+        Task.detached(priority: .utility) {
+            let skipped = ProactiveEngine.skippedTriageIDs(database: database)
+            let count = ProactiveEngine(database: database).inboxTriageSuggestions(limit: 99, excludingIDs: skipped).count
+            await MainActor.run { self.inboxReviewCount = count }
         }
     }
 
     public func removeFilterToken(_ token: FilterToken) {
-        if !token.rawText.isEmpty {
-            query = query
-                .replacingOccurrences(of: token.rawText, with: "", options: .caseInsensitive)
-                .replacingOccurrences(of: "  ", with: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
+        query = QueryFilterParser.removing(filter: token.rawText, from: query)
         search()
     }
 
@@ -412,10 +450,12 @@ public final class DowseAppState: ObservableObject {
         askResponse = nil
         let unified = unifiedSearch
         let engine = askEngine
+        // Filters narrow retrieval; they aren't part of the question being answered.
+        let wording = QueryFilterParser.parseExplicitFiltersOnly(question).freeText
         askTask?.cancel()
         askTask = Task {
-            let response = try? await engine.ask(question: question) { q in
-                (try? await unified.passages(for: q, limit: 8)) ?? []
+            let response = try? await engine.ask(question: wording.isEmpty ? question : wording) { _ in
+                (try? await unified.passages(for: question, limit: 8)) ?? []
             }
             guard !Task.isCancelled else { return }
             self.askResponse = response ?? AskResponse(outcome: .abstained(closestFiles: []))
@@ -423,57 +463,89 @@ public final class DowseAppState: ObservableObject {
         }
     }
 
+    public func clearChore() {
+        doEditor = nil
+        doSizeChangeBytes = nil
+        doError = nil
+    }
+
     public func buildChorePreview() {
         let request = String(query.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !request.isEmpty else { return }
         inferenceRuntime.touch()
-        doError = nil
-        doPreview = nil
-        doPlan = nil
+        clearChore()
 
         guard !choreCandidates.isEmpty else {
-            doError = "Select files from Search first, then type > followed by your chore."
+            doError = "Search for the files first, then type > and what to do with them."
             return
         }
-        let candidates = Array(choreCandidates.prefix(25))
-
+        let candidates = Array(choreCandidates.prefix(Self.choreFileLimit))
         let planner = chorePlanner
-        let executor = choreExecutor
         choreTask?.cancel()
         choreTask = Task {
             do {
                 let plan = try await planner.plan(request: request, candidateFiles: candidates)
                 guard !Task.isCancelled else { return }
                 guard let plan else {
-                    self.doError = "I couldn't map that request to a safe chore yet."
+                    self.doError = "Dowse doesn’t know how to do that yet."
                     return
                 }
-                let preview = try executor.preview(plan)
-                self.doPlan = plan
-                self.doPreview = preview
+                try self.showChore(plan)
             } catch {
                 guard !Task.isCancelled else { return }
-                self.doError = "Preview failed: \(error.localizedDescription)"
+                self.doError = "Couldn’t prepare a preview. \(error.localizedDescription)"
             }
         }
     }
 
+    /// Dry-runs a plan and opens it for editing.
+    func showChore(_ plan: ChorePlan) throws {
+        let preview = try choreExecutor.preview(plan)
+        doError = nil
+        doSizeChangeBytes = preview.estimatedSizeChangeBytes
+        doEditor = DoChoreEditor(plan: plan, preview: preview)
+    }
+
+    /// Runs an edited chore through the ledger, then updates the index entries of files that
+    /// moved so search and Inbox don't keep pointing at the old place.
+    func run(_ editor: DoChoreEditor, describedAs description: String) async -> Result<UUID, Error> {
+        let executor = choreExecutor
+        let coordinator = coordinator
+        let result = await Task.detached(priority: .userInitiated) {
+            Result {
+                let batchID = try executor.execute(editor, intentDescription: description)
+                if editor.canEditNames {
+                    for row in editor.includedRows { _ = try? coordinator.indexSingleFile(at: editor.targetURL(for: row)) }
+                }
+                return batchID
+            }
+        }.value
+        if case .success(let batchID) = result { lastBatchID = batchID }
+        refreshStatus()
+        refreshInboxCount()
+        return result
+    }
+
+    /// Runs exactly what the editor shows. Converting or merging can take a while, so the
+    /// work happens off the main thread.
     public func executeCurrentChore() {
-        guard let plan = doPlan else { return }
+        guard let editor = doEditor, editor.canRun, !doIsRunning else { return }
         doIsRunning = true
-        let editor = doPreview.map { DoChoreEditor(preview: $0) }
-        let undoLabel = editor?.specificUndoLabel ?? "Undo \(plan.verb.lowercased())"
-        let description = undoLabel.replacingOccurrences(of: "Undo ", with: "")
-        do {
-            let batchID = try choreExecutor.execute(plan, intentDescription: description)
-            lastBatchID = batchID
-            doPreview = nil
-            doPlan = nil
-            showToast("Done. ⌘Z: \(undoLabel).")
-        } catch {
-            doError = "Chore failed: \(error.localizedDescription)"
+        let undoLabel = editor.specificUndoLabel
+        let startedQuery = query
+        Task {
+            let result = await run(editor, describedAs: editor.actionLabel)
+            doIsRunning = false
+            switch result {
+            case .success:
+                if query == startedQuery { clearChore() }
+                choreCandidates = []
+                showToast("Done. ⌘Z to \(undoLabel.prefix(1).lowercased() + undoLabel.dropFirst()).")
+            case .failure(let error):
+                if query == startedQuery { doEditor?.recalculate() }
+                doError = error.localizedDescription
+            }
         }
-        doIsRunning = false
     }
 
     public func loadNetworkLog() {

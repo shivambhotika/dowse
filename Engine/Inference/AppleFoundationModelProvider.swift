@@ -84,6 +84,13 @@ public struct AppleFoundationAnswerGenerator: AnswerGenerating, Sendable {
 /// Local, zero-LLM extractive answerer that guarantees grounded, citation-verified
 /// answers even when Apple Intelligence is off or unavailable on macOS 15.
 public struct ExtractiveAnswerGenerator: AnswerGenerating, Sendable {
+    /// Words that phrase a question without saying what it is about.
+    private static let questionWords: Set<String> = [
+        "the", "what", "when", "where", "which", "who", "whom", "why", "how", "was", "were", "are", "does", "did",
+        "has", "have", "had", "can", "could", "will", "would", "should", "and", "for", "from", "with", "about",
+        "this", "that", "these", "those", "there", "any", "all", "you", "your", "our", "tell", "much", "many"
+    ]
+
     public init() {}
 
     public func answer(question: String, chunks: [RetrievedChunk]) async throws -> String {
@@ -91,7 +98,7 @@ public struct ExtractiveAnswerGenerator: AnswerGenerating, Sendable {
             question.lowercased()
                 .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
                 .map(String.init)
-                .filter { $0.count > 2 }
+                .filter { $0.count > 2 && !Self.questionWords.contains($0) }
         )
         var picked: [(score: Int, text: String, index: Int)] = []
         for (idx, chunk) in chunks.prefix(5).enumerated() {
@@ -127,8 +134,11 @@ public struct ExtractiveAnswerGenerator: AnswerGenerating, Sendable {
                 return formatWithCitation(String(cleaned.prefix(240)), index: 1)
             }
         }
+        // A sentence sharing far fewer words than the best one is about something else.
+        let best = picked.map(\.score).max() ?? 0
         let top = picked
-            .sorted { $0.score > $1.score }
+            .filter { $0.score * 2 > best }
+            .sorted { ($0.score, -$0.index) > ($1.score, -$1.index) }
             .prefix(3)
         return top.map { formatWithCitation($0.text, index: $0.index) }.joined(separator: " ")
     }

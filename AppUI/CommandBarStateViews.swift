@@ -16,8 +16,8 @@ public struct AskResultView: View {
     public var onAskFollowUp: (() -> Void)? = nil
     public var onLimitToFile: ((String) -> Void)? = nil
     public var searchedFileCount: Int = 0
-
-    @State private var selectedSourceIndex = 0
+    public var toast: String? = nil
+    @Binding private var selectedSourceIndex: Int
     @State private var hoveredCitationIndex: Int? = nil
 
     public init(
@@ -30,7 +30,9 @@ public struct AskResultView: View {
         onCopyWithSources: ((AskResponse.Answer) -> Void)? = nil,
         onAskFollowUp: (() -> Void)? = nil,
         onLimitToFile: ((String) -> Void)? = nil,
-        searchedFileCount: Int = 0
+        searchedFileCount: Int = 0,
+        toast: String? = nil,
+        selectedSourceIndex: Binding<Int> = .constant(0)
     ) {
         self.isLoading = isLoading
         self.response = response
@@ -42,10 +44,13 @@ public struct AskResultView: View {
         self.onAskFollowUp = onAskFollowUp
         self.onLimitToFile = onLimitToFile
         self.searchedFileCount = searchedFileCount
+        self.toast = toast
+        _selectedSourceIndex = selectedSourceIndex
     }
 
     public var body: some View {
         VStack(spacing: 0) {
+            Group {
             if isLoading {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
@@ -53,19 +58,28 @@ public struct AskResultView: View {
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                 }
-                .frame(maxWidth: .infinity, minHeight: 240)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let response {
                 switch response.outcome {
                 case .answered(let answer):
                     HStack(alignment: .top, spacing: 0) {
                         // Left column: headline answer + cited prose
+                        ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
                             if let headline = answer.sentences.first?.text {
+                                // A short fact reads well large; a full sentence doesn't.
                                 Text(headline)
-                                    .font(DesignSystem.answerFont)
+                                    .font(headline.count > 90 ? .system(size: 18, weight: .semibold) : DesignSystem.answerFont)
                                     .foregroundStyle(.primary)
                                     .fixedSize(horizontal: false, vertical: true)
                                     .textSelection(.enabled)
+                            }
+                            if let first = answer.sentences.first, !first.citations.isEmpty {
+                                HStack(spacing: 6) {
+                                    ForEach(first.citations, id: \.self) { index in
+                                        citationKeycap(index: index, sources: answer.sources)
+                                    }
+                                }
                             }
 
                             if answer.sentences.count > 1 {
@@ -74,23 +88,24 @@ public struct AskResultView: View {
                                         citedSentenceRow(sentence, sources: answer.sources)
                                     }
                                 }
-                            } else if let first = answer.sentences.first, !first.citations.isEmpty {
-                                HStack(spacing: 6) {
-                                    ForEach(first.citations, id: \.self) { index in
-                                        citationKeycap(index: index, sources: answer.sources)
-                                    }
-                                }
                             }
 
                             if !answer.conflicts.isEmpty {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("Sources give different dates")
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Label("Sources disagree", systemImage: "exclamationmark.triangle.fill")
                                         .font(DesignSystem.sectionLabelFont)
                                         .foregroundStyle(.orange)
                                     ForEach(answer.conflicts) { conflict in
-                                        Text("• \(conflict.value) — \(conflict.fileName) [\(conflict.sourceIndex)]")
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(.primary)
+                                        HStack(spacing: 8) {
+                                            Text(conflict.value)
+                                                .font(.system(size: 12.5, weight: .semibold))
+                                            Text(conflict.fileName)
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                                .truncationMode(.middle)
+                                            citationKeycap(index: conflict.sourceIndex, sources: answer.sources)
+                                        }
                                     }
                                 }
                                 .padding(10)
@@ -105,25 +120,28 @@ public struct AskResultView: View {
                                         .controlSize(.small)
                                 }
                                 if let onAskFollowUp {
-                                    Button("Ask a follow-up", action: onAskFollowUp)
+                                    Button("Ask something else", action: onAskFollowUp)
                                         .buttonStyle(.bordered)
                                         .controlSize(.small)
                                 }
-                                if let onLimitToFile, let firstFile = answer.sources.first?.fileName {
-                                    Button("Limit to this file") { onLimitToFile(firstFile) }
+                                if let onLimitToFile, Set(answer.sources.map(\.path)).count > 1,
+                                   answer.sources.indices.contains(selectedSourceIndex) {
+                                    let file = answer.sources[selectedSourceIndex].fileName
+                                    Button("Use only source \(answer.sources[selectedSourceIndex].index)") { onLimitToFile(file) }
+                                        .help("Ask again using only \(file)")
                                         .buttonStyle(.bordered)
                                         .controlSize(.small)
                                 }
                             }
 
-                            Spacer(minLength: 8)
-
-                            Text("Answered on this Mac (\(tierLabel)). Only cited sources listed.")
+                            Text("Answered on this Mac · \(tierLabel)")
                                 .font(.system(size: 11))
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(.secondary)
                         }
                         .padding(22)
-                        .frame(maxWidth: .infinity, minHeight: 260, alignment: .topLeading)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                         Divider().overlay(DesignSystem.hairline)
 
@@ -131,8 +149,8 @@ public struct AskResultView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Sources · \(answer.sources.count)")
                                 .font(DesignSystem.sectionLabelFont)
-                                .foregroundStyle(.tertiary)
-                                .padding(.horizontal, 4)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 10)
 
                             ScrollView {
                                 VStack(spacing: 4) {
@@ -161,6 +179,16 @@ public struct AskResultView: View {
                                                     .font(.system(size: 11))
                                                     .foregroundStyle(.secondary)
                                                     .lineLimit(1)
+                                                    .truncationMode(.middle)
+                                                // The cited words themselves, so checking a source
+                                                // doesn't depend on hovering a citation.
+                                                if selectedSourceIndex == idx, !source.passage.isEmpty {
+                                                    Text("“\(source.passage.split(whereSeparator: \.isWhitespace).joined(separator: " "))”")
+                                                        .font(.system(size: 11.5))
+                                                        .foregroundStyle(.primary.opacity(0.85))
+                                                        .lineLimit(5)
+                                                        .padding(.top, 2)
+                                                }
                                             }
                                             .frame(maxWidth: .infinity, alignment: .leading)
                                             .padding(.horizontal, 10)
@@ -173,14 +201,14 @@ public struct AskResultView: View {
                                 }
                             }
                         }
-                        .padding(16)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 16)
                         .frame(width: 270, alignment: .topLeading)
                     }
-                    .frame(minHeight: 260, maxHeight: 360)
 
                 case .abstained(let closestFiles):
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("I couldn't find that.")
+                        Text("I couldn’t find that.")
                             .font(DesignSystem.answerFont)
                             .foregroundStyle(.primary)
                         Text(searchedFileCount > 0
@@ -191,7 +219,7 @@ public struct AskResultView: View {
                         if !closestFiles.isEmpty {
                             Text("Closest files")
                                 .font(DesignSystem.sectionLabelFont)
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(.secondary)
                                 .padding(.top, 8)
                             ForEach(closestFiles, id: \.self) { name in
                                 Button {
@@ -221,9 +249,9 @@ public struct AskResultView: View {
 
                 case .unanswerable:
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Couldn't verify citations.")
+                        Text("I can’t back that up.")
                             .font(DesignSystem.answerFont)
-                        Text("Matching files were found, but no cited passage could be verified.")
+                        Text("Some files matched, but none contain a passage that proves an answer.")
                             .font(.system(size: 14))
                             .foregroundStyle(.secondary)
                     }
@@ -235,21 +263,24 @@ public struct AskResultView: View {
                     Text("Ask anything across your indexed files.")
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(.primary)
-                    Text("Every sentence links straight to the file and page it came from. Nothing leaves your Mac.")
+                    Text("Every sentence links to the file and page it came from. Nothing leaves your Mac.")
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                 }
                 .padding(22)
-                .frame(maxWidth: .infinity, minHeight: 160, alignment: .topLeading)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
             Divider().overlay(DesignSystem.hairline)
 
             // DESIGN.md §4 footer
             HStack(spacing: 10) {
-                Text("No source, no answer")
+                Text(toast ?? "No source, no answer")
                     .font(.system(size: 12))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
                 Spacer()
                 if case .answered(let answer) = response?.outcome,
                    answer.sources.indices.contains(selectedSourceIndex) {
@@ -257,7 +288,7 @@ public struct AskResultView: View {
                         onOpenSource(answer.sources[selectedSourceIndex])
                     } label: {
                         HStack(spacing: 4) {
-                            Text("Open source")
+                            Text("Show source")
                             DesignSystem.Keycap("↵")
                         }
                     }
@@ -299,6 +330,7 @@ public struct AskResultView: View {
         let matchedSource = sources.first(where: { $0.index == index })
         return Button {
             if let source = matchedSource {
+                if let position = sources.firstIndex(of: source) { selectedSourceIndex = position }
                 onOpenSource(source)
             }
         } label: {
@@ -315,6 +347,7 @@ public struct AskResultView: View {
                 )
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Source \(index)\(matchedSource.map { ", \($0.fileName)" } ?? "")")
         .onHover { hovering in
             hoveredCitationIndex = hovering ? index : (hoveredCitationIndex == index ? nil : hoveredCitationIndex)
         }
@@ -334,131 +367,6 @@ public struct AskResultView: View {
                 }
                 .padding(10)
                 .frame(width: 280, alignment: .leading)
-            }
-        }
-    }
-}
-
-/// Renders a dry-run `ChorePreview` table inside `>` Do mode.
-/// Nothing touches disk until the user explicitly confirms.
-public struct DoPreviewView: View {
-    public let preview: ChorePreview?
-    public let errorMessage: String?
-    public let isRunning: Bool
-    public let runTitle: String
-    public let onRun: () -> Void
-    public let onCancel: () -> Void
-
-    public init(
-        preview: ChorePreview?,
-        errorMessage: String?,
-        isRunning: Bool,
-        onRun: @escaping () -> Void,
-        onCancel: @escaping () -> Void,
-        runTitle: String = "Run Chore"
-    ) {
-        self.preview = preview
-        self.errorMessage = errorMessage
-        self.isRunning = isRunning
-        self.runTitle = runTitle
-        self.onRun = onRun
-        self.onCancel = onCancel
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if let errorMessage {
-                VStack(alignment: .leading, spacing: 6) {
-                    Label(errorMessage, systemImage: "info.circle")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                    Text("Examples: “zip as Report”, “merge pdfs as Combined”, “convert to heic”, “compress to 60%”, “prefix with 2026-”, “move to Documents”.")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(20)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } else if let preview {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text("Dry run · \(preview.verb)")
-                            .font(.system(size: 13, weight: .semibold))
-                        Spacer()
-                        Text(DesignSystem.countString(preview.rows.count, singular: "file"))
-                            .font(DesignSystem.monoFont)
-                            .foregroundStyle(.secondary)
-                        if let delta = preview.estimatedSizeChangeBytes, delta != 0 {
-                            let label = ByteCountFormatter.string(fromByteCount: abs(delta), countStyle: .file)
-                            Text(delta < 0 ? "est. −\(label)" : "est. +\(label)")
-                                .font(DesignSystem.monoFont)
-                                .foregroundStyle(.green)
-                        }
-                    }
-
-                    Text("Output: \(preview.outputLocation.replacingOccurrences(of: NSHomeDirectory(), with: "~"))")
-                        .font(DesignSystem.monoFont)
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-
-                    ScrollView {
-                        VStack(spacing: 4) {
-                            ForEach(Array(preview.rows.prefix(40).enumerated()), id: \.offset) { _, row in
-                                HStack(spacing: 8) {
-                                    Text((row.sourcePath as NSString).lastPathComponent)
-                                        .font(.system(size: 12))
-                                        .lineLimit(1)
-                                    Image(systemName: "arrow.right")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.tertiary)
-                                    Text((row.resultPath as NSString).lastPathComponent)
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(DesignSystem.accentText)
-                                        .lineLimit(1)
-                                    Spacer()
-                                    Text(row.detail)
-                                        .font(DesignSystem.monoFont)
-                                        .foregroundStyle(.tertiary)
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .background(DesignSystem.rowSelected)
-                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            }
-                        }
-                    }
-                    .frame(maxHeight: 200)
-
-                    ForEach(preview.warnings, id: \.self) { warning in
-                        Label(warning, systemImage: "exclamationmark.triangle")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.orange)
-                    }
-
-                    HStack {
-                        Text("Recorded in Action Ledger · undoable with ⌘Z")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
-                        Spacer()
-                        Button("Cancel", action: onCancel)
-                        Button(isRunning ? "Running…" : runTitle) {
-                            onRun()
-                        }
-                        .buttonStyle(DesignSystem.OreButtonStyle())
-                        .disabled(isRunning)
-                    }
-                }
-                .padding(20)
-            } else {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Type a file chore to preview it before anything changes.")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.primary)
-                    Text("Uses native Apple Silicon HEIC, PDFKit, and ditto. Every run is undoable.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(20)
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }

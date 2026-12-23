@@ -190,30 +190,46 @@ public struct AskEngine: Sendable {
                 pageNumber: chunk.pageNumber,
                 mediaTimestampMs: chunk.mediaTimestampMs,
                 lineStart: chunk.lineStart,
-                passage: String(chunk.text.prefix(400))
+                passage: FactFinder.excerpt(from: chunk.text, matching: terms)
             )
         }
 
-        // Detect conflicting dates/amounts across distinct cited sources.
-        let conflicts = Self.detectConflicts(sources: sources)
+        let conflicts = Self.detectConflicts(question: question, sources: sources.map { ($0, chunks[$0.index - 1].text) })
         return AskResponse(outcome: .answered(AskResponse.Answer(sentences: kept, sources: sources, conflicts: conflicts)))
     }
 
-    static func detectConflicts(sources: [AskResponse.Source]) -> [AskResponse.ConflictValue] {
-        guard sources.count >= 2 else { return [] }
-        var seenDates: [(value: String, source: AskResponse.Source)] = []
-        let pattern = #"\b\d{1,2}(?:st|nd|rd|th)?\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{4}\b"#
-        guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
-        for source in sources {
-            let ns = source.passage as NSString
-            if let m = re.firstMatch(in: source.passage, range: NSRange(location: 0, length: ns.length)) {
-                let value = ns.substring(with: m.range)
-                seenDates.append((value, source))
+    /// Finds cited files that give different answers to the question asked. Each file is read
+    /// only where it talks about the question, and only when it states a single value there:
+    /// two files that merely mention unrelated dates are not in conflict.
+    static func detectConflicts(question: String, sources: [(source: AskResponse.Source, text: String)]) -> [AskResponse.ConflictValue] {
+        let terms = Set(significantTerms(in: question).filter { $0.count > 2 })
+        guard !terms.isEmpty else { return [] }
+        let needed = min(2, terms.count)
+
+        for kind in [TextFact.Kind.date, .amount] {
+            var found: [(fact: TextFact, source: AskResponse.Source)] = []
+            for (source, text) in sources {
+                let nameTerms = terms.intersection(UnifiedSearch.tokenize(source.fileName))
+                var best = 0
+                var values: [TextFact] = []
+                for sentence in FactFinder.sentences(in: text) {
+                    let facts = FactFinder.facts(inSentence: sentence, kinds: [kind])
+                    guard !facts.isEmpty else { continue }
+                    let sentenceTerms = terms.intersection(FactFinder.words(in: sentence))
+                    let overlap = sentenceTerms.union(nameTerms).count
+                    guard !sentenceTerms.isEmpty, overlap >= needed else { continue }
+                    if overlap > best { best = overlap; values = facts } else if overlap == best { values += facts }
+                }
+                if Set(values.map(\.normalized)).count == 1, let value = values.first {
+                    found.append((value, source))
+                }
+            }
+            let files = Set(found.map(\.source.path))
+            if files.count > 1, Set(found.map(\.fact.normalized)).count > 1 {
+                return found.map { AskResponse.ConflictValue(value: $0.fact.text, fileName: $0.source.fileName, sourceIndex: $0.source.index) }
             }
         }
-        let distinct = Set(seenDates.map { $0.value.lowercased() })
-        guard distinct.count >= 2 else { return [] }
-        return seenDates.map { AskResponse.ConflictValue(value: $0.value, fileName: $0.source.fileName, sourceIndex: $0.source.index) }
+        return []
     }
 
     static func significantTerms(in text: String) -> [String] {

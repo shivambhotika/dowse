@@ -23,10 +23,10 @@ public struct RuleBasedChorePlanner: ChorePlanning {
             return nil
         }
 
-        if let plan = parseZip(text, files: candidateFiles) {
+        if let plan = parseZip(original: original, lower: text, files: candidateFiles) {
             return plan
         }
-        if let plan = parseMergePDFs(text, files: candidateFiles) {
+        if let plan = parseMergePDFs(original: original, lower: text, files: candidateFiles) {
             return plan
         }
         if let plan = parseConvert(text, files: candidateFiles) {
@@ -44,15 +44,15 @@ public struct RuleBasedChorePlanner: ChorePlanning {
         return nil
     }
 
-    private func parseZip(_ text: String, files: [URL]) -> ChorePlan? {
+    private func parseZip(original: String, lower text: String, files: [URL]) -> ChorePlan? {
         guard text.hasPrefix("zip") || text.contains("zip them") || text.contains("zip these") || text.contains("into a zip") || text.contains("archive") else {
             return nil
         }
-        let output = siblingOutputURL(for: files, name: archiveName(from: text) ?? "Archive", ext: "zip")
+        let output = siblingOutputURL(for: files, name: fileNameArgument(from: original) ?? "Archive", ext: "zip")
         return .zip(files: files, output: output)
     }
 
-    private func parseMergePDFs(_ text: String, files: [URL]) -> ChorePlan? {
+    private func parseMergePDFs(original: String, lower text: String, files: [URL]) -> ChorePlan? {
         guard text.contains("merge") || text.contains("combine") || text.contains("join") else {
             return nil
         }
@@ -63,7 +63,7 @@ public struct RuleBasedChorePlanner: ChorePlanning {
         guard !pdfs.isEmpty else {
             return nil
         }
-        let output = siblingOutputURL(for: pdfs, name: fileNameArgument(from: text) ?? "Merged", ext: "pdf")
+        let output = siblingOutputURL(for: pdfs, name: fileNameArgument(from: original) ?? "Merged", ext: "pdf")
         return .mergePDFs(files: pdfs, output: output)
     }
 
@@ -169,24 +169,18 @@ public struct RuleBasedChorePlanner: ChorePlanning {
         return nil
     }
 
-    private func archiveName(from text: String) -> String? {
-        fileNameArgument(from: text)
-    }
-
-    /// "as Name" / "called Name" / "named Name" — explicit output naming.
+    /// "as Name" / "called Name" / "named Name": explicit output naming, kept as typed.
+    /// Everything after the keyword is the name, so "as Tax papers" isn't cut to "Tax".
     private func fileNameArgument(from text: String) -> String? {
-        if let range = text.range(of: #"(?:as|called|named)\s+[\"']?([A-Za-z0-9 _-]+?)[\"']?(?:\s|$)"#, options: .regularExpression) {
-            var name = String(text[range])
-            for prefix in ["as ", "called ", "named "] {
-                if name.hasPrefix(prefix) {
-                    name = String(name.dropFirst(prefix.count))
-                    break
-                }
-            }
-            let cleaned = name.trimmingCharacters(in: CharacterSet(charactersIn: "\"' ")).replacingOccurrences(of: " ", with: " ")
-            return cleaned.isEmpty ? nil : cleaned
-        }
-        return nil
+        let pattern = #"\b(?:as|called|named)\s+[\"'“]?([A-Za-z0-9 _-]+?)(?:\.(?:zip|pdf))?[\"'”]?\s*$"#
+        guard let expression = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
+              let match = expression.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(match.range(at: 1), in: text) else { return nil }
+        let name = text[range].trimmingCharacters(in: .whitespaces)
+        // "as one pdf" and "as a single file" describe the output rather than name it.
+        let isDescription = name.range(of: #"^(?:a|an|one|single)\b.*\b(?:pdf|zip|file|archive)$|^(?:a|one|pdf|zip)$"#,
+                                       options: [.regularExpression, .caseInsensitive]) != nil
+        return name.isEmpty || isDescription ? nil : name
     }
 
     private func siblingOutputURL(for files: [URL], name: String, ext: String) -> URL {

@@ -37,7 +37,7 @@ public struct CleanupAnalyzer: Sendable {
             let other = files.first(where: { $0.path != chosen.path })
             guard let other else { return "Keep this copy" }
             if chosen.path.count < other.path.count {
-                return "Shorter path than \(other.fileName)"
+                return "Shorter path"
             }
             if chosen.modifiedAt < other.modifiedAt {
                 return "Older copy"

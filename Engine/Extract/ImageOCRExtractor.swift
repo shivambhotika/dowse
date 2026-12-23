@@ -110,7 +110,11 @@ public struct ImageOCRExtractor: FileExtractor {
         }.joined(separator: "\n")
     }
 
-    public func extract(url: URL) throws -> [TextSegment] {
+    public func extract(url: URL) async throws -> [TextSegment] {
+        try await BlockingWork.run { try extractSynchronously(url: url) }
+    }
+
+    private func extractSynchronously(url: URL) throws -> [TextSegment] {
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         let size = (attributes[.size] as? Int64) ?? 0
         if size == 0 {

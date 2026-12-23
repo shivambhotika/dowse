@@ -34,7 +34,7 @@ struct DowseApp: App {
             let fixtureRoot = FileManager.default.temporaryDirectory
                 .appendingPathComponent("dowse-fixture-state-\(UUID().uuidString)", isDirectory: true)
             try? FileManager.default.createDirectory(at: fixtureRoot, withIntermediateDirectories: true)
-            AppServices.state = try? DowseAppState(storageRoot: fixtureRoot)
+            AppServices.state = try? DowseAppState(storageRoot: fixtureRoot, throttleProbe: FixtureCapture.steadyPower)
             try? AppServices.state?.database.setSetting("1", forKey: "hasCompletedFirstRun")
             return
         }
@@ -131,6 +131,7 @@ final class DowseAppDelegate: NSObject, NSApplicationDelegate, ObservableObject 
             return
         }
         state.preWarmInference()
+        if state.query.isEmpty { state.loadOpeningRecents() }
         if commandBarHost == nil {
             commandBarHost = CommandBarHost(state: state)
         }
@@ -179,7 +180,8 @@ struct CommandBarContainerView: View {
     @State private var citation: AskResponse.Source?
     @State private var undo: HistoryView.UndoSheetModel?
     @State private var actionError: String?
-    @FocusState private var modeInputFocused: Bool
+    @State private var selectedSource = 0
+    @State private var focusRequest = 0
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     init(host: CommandBarHost, onDismiss: @escaping () -> Void = {}, onResize: @escaping (Bool) -> Void = { _ in }) {
@@ -189,235 +191,252 @@ struct CommandBarContainerView: View {
         self.onResize = onResize
     }
 
-    private struct UnifiedItem: Identifiable {
-        let id: String
-        let fileName: String
-        let path: String
-        let snippet: String?
-        let pageNumber: Int?
-        let lineStart: Int?
-        let mediaTimestampMs: Int?
-        let matchRanges: [Range<String.Index>]
-        let matchCount: Int
-    }
-
-    private var unifiedItems: [UnifiedItem] {
-        var snippetByFileID: [String: HybridSearch.Result] = [:]
-        var matchCountByFileID: [String: Int] = [:]
-        for hit in state.hybridResults {
-            matchCountByFileID[hit.fileID, default: 0] += 1
-            if snippetByFileID[hit.fileID] == nil {
-                snippetByFileID[hit.fileID] = hit
-            }
-        }
-        // Single ordered list preserving UnifiedSearch ranking strictly (never puts weak
-        // content hits ahead of strong filename hits, nor reorders after selection runs).
-        return state.results.map { hit in
-            let count = max(1, matchCountByFileID[hit.id] ?? 0)
-            if let chunk = snippetByFileID[hit.id] {
-                let badge = FileKindVisuals.locationBadge(page: chunk.pageNumber, lineStart: chunk.lineStart, mediaTimestampMs: chunk.mediaTimestampMs)
-                let displaySnippet = badge.map { "[\($0)] \(chunk.snippet)" } ?? chunk.snippet
-                return UnifiedItem(
-                    id: hit.id,
-                    fileName: hit.fileName,
-                    path: hit.path,
-                    snippet: displaySnippet,
-                    pageNumber: chunk.pageNumber,
-                    lineStart: chunk.lineStart,
-                    mediaTimestampMs: chunk.mediaTimestampMs,
-                    matchRanges: hit.matchRanges,
-                    matchCount: count
-                )
-            }
-            return UnifiedItem(
-                id: hit.id,
-                fileName: hit.fileName,
-                path: hit.path,
-                snippet: nil,
-                pageNumber: nil,
-                lineStart: nil,
-                mediaTimestampMs: nil,
-                matchRanges: hit.matchRanges,
-                matchCount: count
+    /// The rows on screen, in order. Selection, arrow keys, ⌘1–9 and actions all index into
+    /// this, including the recent files shown before anything is typed.
+    private var hits: [UnifiedSearch.Hit] {
+        if state.query.isEmpty { return state.openingRecents }
+        return state.results.map { result in
+            // Filename hits appear first; the full hit replaces them a moment later.
+            state.hitsByID[result.id] ?? UnifiedSearch.Hit(
+                fileID: result.id, chunkID: result.id, fileName: result.fileName, path: result.path,
+                ext: result.fileExtension ?? "", byteSize: result.byteSize, modifiedAt: 0, snippet: "",
+                pageNumber: nil, lineStart: nil, mediaTimestampMs: nil, matchKind: "name", score: 0,
+                isICloudOffloaded: false, category: "other", matchedConcepts: [], matchRanges: result.matchRanges
             )
         }
     }
 
-    private var selectedItem: UnifiedItem? {
-        let items = unifiedItems
-        guard items.indices.contains(state.selection) else { return items.first }
-        return items[state.selection]
+    private var selectedHit: UnifiedSearch.Hit? {
+        let hits = hits
+        return hits.indices.contains(state.selection) ? hits[state.selection] : hits.first
+    }
+
+    private func select(_ index: Int) {
+        let hits = hits
+        guard hits.indices.contains(index) else { return }
+        state.selection = index
+        state.selectedFileID = hits[index].fileID
+        state.userMovedSelection = true
+        state.previewTarget = nil
+    }
+
+    // MARK: - Preview
+
+    /// What the preview pane shows: an explicit target if there is one, else the selected row.
+    private var previewed: RetrievedChunk? {
+        if let target = state.previewTarget { return target }
+        return selectedHit.map { hit in
+            RetrievedChunk(
+                chunkID: hit.chunkID, fileID: hit.fileID, fileName: hit.fileName, path: hit.path, text: hit.snippet,
+                pageNumber: hit.pageNumber, mediaTimestampMs: hit.mediaTimestampMs, lineStart: hit.lineStart
+            )
+        }
+    }
+
+    private func matchPosition(of shown: RetrievedChunk) -> (index: Int, count: Int)? {
+        let matches = state.previewMatches
+        guard matches.first?.fileID == shown.fileID else { return nil }
+        let index = matches.firstIndex { $0.chunkID == shown.chunkID }
+            ?? matches.firstIndex { $0.pageNumber != nil && $0.pageNumber == shown.pageNumber }
+        return (index ?? 0, matches.count)
+    }
+
+    private func stepMatch(_ offset: Int, from shown: RetrievedChunk) {
+        guard let position = matchPosition(of: shown) else { return }
+        let next = position.index + offset
+        guard state.previewMatches.indices.contains(next) else { return }
+        state.previewTarget = state.previewMatches[next]
+    }
+
+    @ViewBuilder private var searchPreview: some View {
+        if let shown = previewed {
+            SplitPreviewView(
+                path: shown.path,
+                fileName: shown.fileName,
+                snippet: shown.text.isEmpty ? nil : shown.text,
+                pageNumber: shown.pageNumber,
+                lineStart: shown.lineStart,
+                mediaTimestampMs: shown.mediaTimestampMs,
+                onOpen: { NSWorkspace.shared.open(URL(fileURLWithPath: shown.path)) },
+                onReveal: { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: shown.path)]) },
+                matchPosition: matchPosition(of: shown),
+                onStepMatch: { stepMatch($0, from: shown) }
+            )
+        }
+    }
+
+    // MARK: - Modes
+
+    private func submit() {
+        switch host.mode {
+        case .search:
+            openSelection()
+        case .ask:
+            // Return asks; once answered, Return again shows the source.
+            if case .answered(let answer) = state.askResponse?.outcome, answer.sources.indices.contains(selectedSource) {
+                citation = answer.sources[selectedSource]
+            } else {
+                state.runAsk()
+            }
+        case .do:
+            if state.doEditor != nil { state.executeCurrentChore() } else { state.buildChorePreview() }
+        }
+    }
+
+    /// Starts typing in Ask with a file already chosen.
+    private func ask(about fileName: String, question: String = "") {
+        state.query = "? \(QueryFilterParser.folderFilter(fileName)) \(question)"
+        state.search()
+        focusRequest += 1
+    }
+
+    private var modeContent: AnyView? {
+        switch host.mode {
+        case .search: return nil
+        case .ask: return AnyView(askContent)
+        case .do: return AnyView(doContent)
+        }
+    }
+
+    private var askContent: some View {
+        AskResultView(
+            isLoading: state.askIsLoading,
+            response: state.askResponse,
+            tierLabel: state.askTierLabel,
+            onOpenSource: { citation = $0 },
+            onSearchFile: { fileName in
+                state.query = fileName
+                state.search()
+            },
+            onCopyWithSources: { answer in
+                let body = answer.sentences.map { "\($0.text) " + $0.citations.map { "[\($0)]" }.joined() }.joined(separator: " ")
+                let sources = answer.sources.map { "[\($0.index)] \($0.fileName)" + ($0.pageNumber.map { " (p. \($0))" } ?? "") }.joined(separator: "\n")
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString("\(body)\n\nSources:\n\(sources)", forType: .string)
+                state.showToast("Copied answer with sources")
+            },
+            onAskFollowUp: {
+                state.query = "? "
+                state.search()
+                focusRequest += 1
+            },
+            onLimitToFile: { fileName in
+                let question = QueryFilterParser.parseExplicitFiltersOnly(String(state.query.dropFirst())).freeText
+                ask(about: fileName, question: question)
+                state.runAsk()
+            },
+            searchedFileCount: state.searchableCount,
+            toast: state.toastMessage,
+            selectedSourceIndex: $selectedSource
+        )
+    }
+
+    private var doContent: some View {
+        VStack(spacing: 0) {
+            DoEditorView(
+                editor: $state.doEditor,
+                candidates: state.choreCandidates,
+                candidateLimit: DowseAppState.choreFileLimit,
+                sizeChangeBytes: state.doSizeChangeBytes,
+                errorMessage: state.doError,
+                isRunning: state.doIsRunning,
+                onChooseDestination: {
+                    if let folder = FolderPicker.choose(startingAt: state.doEditor?.destination) {
+                        state.doEditor?.updateDestination(folder)
+                    }
+                },
+                onRun: { state.executeCurrentChore() },
+                onCancel: { state.clearChore() }
+            )
+            if state.doEditor == nil {
+                Divider().overlay(DesignSystem.hairline)
+                HStack {
+                    Text(state.toastMessage ?? "Nothing changes until you confirm")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if state.lastBatchID != nil {
+                        Button(action: showUndo) {
+                            HStack(spacing: 4) {
+                                Text("Undo")
+                                DesignSystem.Keycap("⌘Z")
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .frame(height: 40)
+            }
+        }
     }
 
     var body: some View {
-        let items = unifiedItems
+        let hits = hits
         HStack(spacing: 0) {
-            if host.mode == .search {
-                HStack(spacing: 0) {
-                    CommandBarView(
-                        query: Binding(
-                            get: { state.query },
-                            set: { state.query = $0; state.search() }
-                        ),
-                        selection: Binding(
-                            get: { state.selection },
-                            set: { idx in
-                                state.selection = idx
-                                state.userMovedSelection = true
-                                if items.indices.contains(idx) {
-                                    state.selectedFileID = items[idx].id
-                                }
-                            }
-                        ),
-                        mode: host.mode,
-                        tokens: state.activeTokens,
-                        groups: resultGroups(items),
-                        statusText: state.statusText,
-                        toast: state.toastMessage,
-                        onSubmit: { openSelection(items) },
-                        onReveal: { revealSelection(items) },
-                        onActions: { showingActions.toggle() },
-                        isEmbedded: true,
-                        onTogglePreview: { state.showPreview.toggle() },
-                        answerCard: state.answerCard,
-                        onCopyAnswerCard: { card in
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(card.value, forType: .string)
-                            state.showToast("Copied \(card.value)")
-                        },
-                        onShowAnswerSource: { card in
-                            if let idx = items.firstIndex(where: { $0.id == card.fileID }) {
-                                state.selection = idx
-                                state.selectedFileID = card.fileID
-                            }
-                            state.showPreview = true
-                        },
-                        onRemoveToken: { state.removeFilterToken($0) },
-                        onRemoveFilters: { state.removeAllFilters() }
+            CommandBarView(
+                query: Binding(
+                    get: { state.query },
+                    set: { newValue in
+                        guard newValue != state.query else { return }
+                        state.query = newValue
+                        state.search()
+                    }
+                ),
+                selection: Binding(get: { state.selection }, set: { select($0) }),
+                mode: host.mode,
+                tokens: state.activeTokens,
+                groups: resultGroups(hits),
+                statusText: state.statusText,
+                toast: state.toastMessage,
+                onSubmit: submit,
+                onReveal: revealSelection,
+                onActions: { showingActions.toggle() },
+                isEmbedded: true,
+                onTogglePreview: { state.showPreview.toggle() },
+                answerCard: state.answerCard,
+                onCopyAnswerCard: { card in
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(card.value, forType: .string)
+                    state.showToast(card.isSensitive ? "Copied" : "Copied \(card.value)")
+                },
+                onShowAnswerSource: { card in
+                    // Shows the card's own page, whether or not its file is in the list.
+                    if let index = hits.firstIndex(where: { $0.fileID == card.fileID }) { select(index) }
+                    state.previewTarget = RetrievedChunk(
+                        chunkID: "\(card.fileID)#answer", fileID: card.fileID, fileName: card.fileName, path: card.path,
+                        text: card.isSensitive ? "" : card.passage, pageNumber: card.pageNumber,
+                        mediaTimestampMs: card.mediaTimestampMs, lineStart: card.lineStart
                     )
-                    if state.showPreview, let selected = selectedItem {
-                        Divider().overlay(DesignSystem.hairline)
-                        SplitPreviewView(
-                            path: selected.path,
-                            fileName: selected.fileName,
-                            snippet: selected.snippet,
-                            pageNumber: selected.pageNumber,
-                            lineStart: selected.lineStart,
-                            mediaTimestampMs: selected.mediaTimestampMs,
-                            onOpen: { NSWorkspace.shared.open(URL(fileURLWithPath: selected.path)) },
-                            onReveal: { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: selected.path)]) }
-                        )
-                        .frame(width: 339, height: 500)
-                    }
-                }
-            } else {
-                VStack(spacing: 0) {
-                    // Header reused cleanly with mode chip
-                    HStack(spacing: 10) {
-                        Text(host.mode == .ask ? "Ask" : "Do")
-                            .font(DesignSystem.sectionLabelFont)
-                            .foregroundStyle(DesignSystem.onOreFill)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(DesignSystem.ore.opacity(0.9))
-                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                        TextField(
-                            host.mode == .ask ? "Ask across your files…" : "Describe a file chore…",
-                            text: Binding(
-                                get: { state.query },
-                                set: { state.query = $0; state.search() }
-                            )
-                        )
-                        .textFieldStyle(.plain)
-                        .font(DesignSystem.queryFont)
-                        .focused($modeInputFocused)
-                        .onAppear { modeInputFocused = true }
-                        .onSubmit {
-                            if host.mode == .ask {
-                                state.runAsk()
-                            } else if state.doPreview != nil {
-                                state.executeCurrentChore()
-                            } else {
-                                state.buildChorePreview()
-                            }
-                        }
-                        Spacer()
-                        if host.mode == .ask || state.doPreview == nil {
-                            Button(host.mode == .ask ? "Ask" : "Preview") {
-                                if host.mode == .ask { state.runAsk() }
-                                else { state.buildChorePreview() }
-                            }
-                            .controlSize(.small)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .frame(height: 60)
-
-                    Divider().overlay(DesignSystem.hairline)
-
-                    if host.mode == .ask {
-                        AskResultView(
-                            isLoading: state.askIsLoading,
-                            response: state.askResponse,
-                            tierLabel: state.askTierLabel,
-                            onOpenSource: { citation = $0 },
-                            onSearchFile: { fileName in
-                                state.query = fileName
-                                state.search()
-                            },
-                            onCopyWithSources: { answer in
-                                let body = answer.sentences.map { "\($0.text) " + $0.citations.map { "[\($0)]" }.joined() }.joined(separator: " ")
-                                let sources = answer.sources.map { "[\($0.index)] \($0.fileName)" + ($0.pageNumber.map { " (p. \($0))" } ?? "") }.joined(separator: "\n")
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString("\(body)\n\nSources:\n\(sources)", forType: .string)
-                                state.showToast("Copied answer with sources")
-                            },
-                            onAskFollowUp: {
-                                modeInputFocused = true
-                            },
-                            onLimitToFile: { fileName in
-                                state.query = "? in:\(fileName) "
-                                modeInputFocused = true
-                            },
-                            searchedFileCount: state.searchableCount
-                        )
-                    } else {
-                        DoPreviewView(
-                            preview: state.doPreview,
-                            errorMessage: state.doError,
-                            isRunning: state.doIsRunning,
-                            onRun: { state.executeCurrentChore() },
-                            onCancel: {
-                                state.doPreview = nil
-                                state.doPlan = nil
-                                state.doError = nil
-                            }
-                        )
-                    }
-                    Spacer(minLength: 0)
-                    Divider().overlay(DesignSystem.hairline)
-                    HStack {
-                        Label(state.toastMessage ?? state.statusText, systemImage: "circle.fill")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        if state.lastBatchID != nil {
-                            Button("Undo") { showUndo() }.keyboardShortcut("z", modifiers: .command)
-                        }
-                    }
-                    .padding(.horizontal, 16).frame(height: 40)
-                }
-                .frame(width: 760, height: 500)
-                if host.mode == .ask, let source = citation {
-                    Divider().overlay(DesignSystem.hairline)
-                    SplitPreviewView(
-                        path: source.path, fileName: source.fileName, snippet: nil,
-                        pageNumber: source.pageNumber, lineStart: source.lineStart,
-                        mediaTimestampMs: source.mediaTimestampMs,
-                        onOpen: { NSWorkspace.shared.open(URL(fileURLWithPath: source.path)) },
-                        onReveal: { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: source.path)]) }
-                    )
-                    .frame(width: 339, height: 500)
-                }
+                    state.showPreview = true
+                },
+                onRemoveToken: { state.removeFilterToken($0) },
+                onRemoveFilters: { state.removeAllFilters() },
+                closeSuggestions: state.closeSuggestions,
+                onSelectSuggestion: { name in
+                    state.query = name
+                    state.search()
+                    focusRequest += 1
+                },
+                highlightTerms: UnifiedSearch.tokenize(QueryFilterParser.parse(state.query).freeText),
+                modeContent: modeContent,
+                focusRequest: focusRequest
+            )
+            if host.mode == .search, state.showPreview, previewed != nil {
+                Divider().overlay(DesignSystem.hairline)
+                searchPreview.frame(width: 339, height: 500)
+            } else if host.mode == .ask, let source = citation {
+                Divider().overlay(DesignSystem.hairline)
+                SplitPreviewView(
+                    path: source.path, fileName: source.fileName, snippet: source.passage,
+                    pageNumber: source.pageNumber, lineStart: source.lineStart,
+                    mediaTimestampMs: source.mediaTimestampMs,
+                    onOpen: { NSWorkspace.shared.open(URL(fileURLWithPath: source.path)) },
+                    onReveal: { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: source.path)]) }
+                )
+                .frame(width: 339, height: 500)
             }
         }
         .frame(height: 500)
@@ -427,32 +446,40 @@ struct CommandBarContainerView: View {
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(DesignSystem.hairline))
         .onChange(of: wide, initial: true) { _, value in onResize(value) }
-        .onChange(of: state.query) { _, _ in citation = nil }
+        .onChange(of: state.query) { _, _ in
+            citation = nil
+            selectedSource = 0
+        }
+        .onChange(of: state.showPreview && host.mode == .search ? previewed?.fileID : nil, initial: true) { _, fileID in
+            state.loadPreviewMatches(fileID: fileID)
+        }
+        .onAppear { if state.query.isEmpty { state.loadOpeningRecents() } }
         .onExitCommand {
             if showingActions { showingActions = false }
             else if citation != nil { citation = nil }
             else if state.showPreview && host.mode == .search { state.showPreview = false }
-            else if state.doPreview != nil { state.doPreview = nil; state.doPlan = nil }
+            else if state.doEditor != nil { if !state.doIsRunning { state.clearChore() } }
             else { onDismiss() }
         }
         .background {
             Group {
-                Button("Actions") { if host.mode == .search, selectedItem != nil { showingActions.toggle() } }
+                Button("Actions") { if host.mode == .search, selectedHit != nil { showingActions.toggle() } }
                     .keyboardShortcut("k", modifiers: .command)
-                Button("Reveal") { revealSelection(items) }
+                Button("Reveal") { revealSelection() }
                     .keyboardShortcut(.return, modifiers: .command)
                 Button("Undo") { showUndo() }
                     .keyboardShortcut("z", modifiers: .command)
+                Button("Copy path") { handleAction("copypath") }
+                    .keyboardShortcut("c", modifiers: [.command, .option])
                 Button("Move") { handleAction("move") }
                     .keyboardShortcut("m", modifiers: .command)
                 Button("Trash") { handleAction("trash") }
                     .keyboardShortcut(.delete, modifiers: .command)
                 ForEach(1...9, id: \.self) { num in
                     Button("Open \(num)") {
-                        let idx = num - 1
-                        if items.indices.contains(idx) {
-                            NSWorkspace.shared.open(URL(fileURLWithPath: items[idx].path))
-                        }
+                        guard host.mode == .search, hits.indices.contains(num - 1) else { return }
+                        select(num - 1)
+                        openSelection()
                     }
                     .keyboardShortcut(KeyEquivalent(Character("\(num)")), modifiers: .command)
                 }
@@ -489,24 +516,30 @@ struct CommandBarContainerView: View {
             }
         }
         .onKeyPress(.rightArrow) {
-            guard host.mode == .search, !items.isEmpty else { return .ignored }
+            guard host.mode == .search, !hits.isEmpty, !state.showPreview, caretIsAtEnd else { return .ignored }
             state.showPreview = true
             return .handled
         }
         .onKeyPress(.downArrow) {
-            guard host.mode == .search, !items.isEmpty else { return .ignored }
-            state.selection = min(items.count - 1, state.selection + 1)
+            guard host.mode == .search, !hits.isEmpty else { return .ignored }
+            select(min(hits.count - 1, state.selection + 1))
             return .handled
         }
         .onKeyPress(.upArrow) {
-            guard host.mode == .search, !items.isEmpty else { return .ignored }
-            state.selection = max(0, state.selection - 1)
+            guard host.mode == .search, !hits.isEmpty else { return .ignored }
+            select(max(0, state.selection - 1))
             return .handled
         }
     }
 
+    /// → opens the preview only when it has no text left to move through.
+    private var caretIsAtEnd: Bool {
+        guard let editor = CommandBarPanel.fieldEditor else { return true }
+        return editor.selectedRange() == NSRange(location: (editor.string as NSString).length, length: 0)
+    }
+
     private var wide: Bool {
-        (host.mode == .search && state.showPreview && selectedItem != nil)
+        (host.mode == .search && state.showPreview && previewed != nil)
             || (host.mode == .ask && citation != nil)
     }
 
@@ -519,53 +552,38 @@ struct CommandBarContainerView: View {
         undo = HistoryView.UndoSheetModel(id: batch.id, batchName: batch.intentDescription)
     }
 
-    private func resultGroups(_ items: [UnifiedItem]) -> [(label: String, rows: [CommandBarRow])] {
-        if state.query.trimmingCharacters(in: .whitespaces).isEmpty && !state.openingRecents.isEmpty {
-            let recentRows = state.openingRecents.map { hit in
-                let visual = FileKindVisuals.iconAndTint(for: hit.fileName)
-                return CommandBarRow(
-                    id: hit.fileID,
-                    title: hit.fileName,
-                    snippet: nil,
-                    location: FriendlyLocation.format(path: hit.path, modifiedAt: hit.modifiedAt),
-                    kindIcon: visual.icon,
-                    kindTint: visual.tint,
-                    matchRanges: [],
-                    fullPath: hit.path
-                )
-            }
-            return [(label: "Continue", rows: recentRows)]
-        }
-        guard !items.isEmpty else { return [] }
-        let rows = items.enumerated().map { idx, item in
-            let visual = FileKindVisuals.iconAndTint(for: item.fileName)
-            let reasonText: String? = idx == 0 ? (item.pageNumber.map { "Page \($0) matches \(state.query)" } ?? (item.matchRanges.isEmpty ? nil : "Filename matches \(state.query)")) : nil
+    private func resultGroups(_ hits: [UnifiedSearch.Hit]) -> [(label: String, rows: [CommandBarRow])] {
+        guard let first = hits.first else { return [] }
+        let isOpening = state.query.isEmpty
+        let rows = hits.map { hit in
+            let visual = FileKindVisuals.iconAndTint(for: hit.fileName)
+            let place = FileKindVisuals.locationBadge(page: hit.pageNumber, lineStart: hit.lineStart, mediaTimestampMs: hit.mediaTimestampMs)
+            let text = hit.snippet.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            let snippet = text.isEmpty ? nil : [place, text].compactMap { $0 }.joined(separator: " · ")
             return CommandBarRow(
-                id: item.id,
-                title: item.fileName,
-                snippet: item.snippet,
-                location: FriendlyLocation.format(path: item.path, modifiedAt: 0),
+                id: hit.fileID,
+                title: hit.fileName,
+                snippet: isOpening ? nil : snippet,
+                location: FriendlyLocation.format(path: hit.path, modifiedAt: hit.modifiedAt),
                 kindIcon: visual.icon,
                 kindTint: visual.tint,
-                matchRanges: item.matchRanges,
-                fullPath: item.path,
-                reason: reasonText,
-                matchCount: item.matchCount
+                matchRanges: hit.matchRanges,
+                fullPath: hit.path,
+                reason: !isOpening && hit.matchRanges.isEmpty ? BestMatchReason.describe(hit: hit, query: freeText) : nil
             )
         }
-        var groups: [(label: String, rows: [CommandBarRow])] = []
-        if let first = rows.first {
-            groups.append((label: "Best match", rows: [first]))
-        }
-        let rest = Array(rows.dropFirst())
-        if !rest.isEmpty {
-            groups.append((label: "Files", rows: rest))
-        }
+        if isOpening { return [(label: "Recent", rows: rows)] }
+        // Until the full hit arrives there is nothing true to say about why it matched.
+        let reason = state.hitsByID[first.fileID].map { BestMatchReason.describe(hit: $0, query: freeText) }
+        var groups = [(label: ["Best match", freeText.isEmpty ? nil : reason].compactMap { $0 }.joined(separator: " · "), rows: [rows[0]])]
+        if rows.count > 1 { groups.append((label: "Files", rows: Array(rows.dropFirst()))) }
         return groups
     }
 
+    private var freeText: String { QueryFilterParser.parse(state.query).freeText }
+
     private func handleAction(_ id: String) {
-        guard let selected = selectedItem else { return }
+        guard host.mode == .search, let selected = selectedHit else { return }
         let url = URL(fileURLWithPath: selected.path)
         switch id {
         case "open": NSWorkspace.shared.open(url)
@@ -576,21 +594,14 @@ struct CommandBarContainerView: View {
             NSPasteboard.general.setString(selected.path, forType: .string)
             state.showToast("Copied path")
         case "ask":
-            state.query = "? Tell me about \(selected.fileName)"
-            state.runAsk()
+            ask(about: selected.fileName)
         case "move":
-            let panel = NSOpenPanel()
-            panel.canChooseFiles = false
-            panel.canChooseDirectories = true
-            panel.prompt = "Preview Move"
-            guard panel.runModal() == .OK, let destination = panel.url else { return }
+            guard let destination = FolderPicker.choose(startingAt: url.deletingLastPathComponent()) else { return }
             do {
-                let plan = ChorePlan.move(files: [url], destination: destination)
-                let preview = try state.choreExecutor.preview(plan)
                 state.query = "> move \(selected.fileName)"
-                state.doPlan = plan
-                state.doPreview = preview
-            } catch { actionError = error.localizedDescription }
+                state.search()
+                try state.showChore(.move(files: [url], destination: destination))
+            } catch { state.doError = error.localizedDescription }
         case "trash":
             pendingTrash = url
         default:
@@ -598,31 +609,46 @@ struct CommandBarContainerView: View {
         }
     }
 
-    private func abbreviatePath(_ path: String) -> String {
-        path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
-    }
-
-    private func openSelection(_ items: [UnifiedItem]) {
-        guard let selected = selectedItem else { return }
+    private func openSelection() {
+        guard let selected = selectedHit else { return }
+        state.recordInteraction(fileID: selected.fileID, action: .open)
         NSWorkspace.shared.open(URL(fileURLWithPath: selected.path))
     }
 
-    private func revealSelection(_ items: [UnifiedItem]) {
-        guard let selected = selectedItem else { return }
+    private func revealSelection() {
+        guard host.mode == .search, let selected = selectedHit else { return }
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: selected.path)])
+    }
+}
+
+@MainActor
+enum FolderPicker {
+    static func choose(startingAt folder: URL? = nil) -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = "Choose Folder"
+        panel.directoryURL = folder
+        return panel.runModal() == .OK ? panel.url : nil
     }
 }
 
 /// Main window: sidebar shell with all five live views.
 struct DowseMainWindow: View {
     @ObservedObject var state: DowseAppState
-    @State private var selection: SidebarItem? = .inbox
+    @State private var selection: SidebarItem?
     @State private var showingFirstRun = false
+
+    init(state: DowseAppState, selection: SidebarItem = .inbox) {
+        self.state = state
+        _selection = State(initialValue: selection)
+    }
 
     var body: some View {
         MainWindowView(
             selection: $selection,
-            inboxCount: state.watchedFolders.count,
+            inboxCount: state.inboxReviewCount,
             reclaimableText: state.reclaimableText,
             watchedFolders: state.watchedFolders,
             searchableCount: state.searchableCount,

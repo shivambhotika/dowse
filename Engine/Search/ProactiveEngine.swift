@@ -39,11 +39,29 @@ public struct ProactiveEngine: Sendable {
         self.database = database
     }
 
+    private static let skippedKey = "skippedTriageIDsJSON"
+
+    /// Suggestions the person chose to skip, remembered between launches.
+    public static func skippedTriageIDs(database: BrainDatabase) -> Set<String> {
+        guard let json = try? database.setting(forKey: skippedKey),
+              let ids = try? JSONDecoder().decode([String].self, from: Data(json.utf8)) else { return [] }
+        return Set(ids)
+    }
+
+    public static func saveSkippedTriageIDs(_ ids: Set<String>, database: BrainDatabase) {
+        guard let data = try? JSONEncoder().encode(ids.sorted()) else { return }
+        try? database.setSetting(String(decoding: data, as: UTF8.self), forKey: skippedKey)
+    }
+
     /// Suggests smart folder moves for recent unfiled files sitting in `~/Downloads/`.
     public func inboxTriageSuggestions(limit: Int = 20, excludingIDs: Set<String> = []) -> [TriageSuggestion] {
         struct RowData: Sendable {
             let id: String; let name: String; let path: String; let category: String
         }
+        // Skipped files are excluded in SQL, before LIMIT: filtering afterwards let a long
+        // skip list use up the whole page and hide newer suggestions. The list goes in as one
+        // JSON argument, so its size isn't bounded by SQLite's variable limit.
+        let excludedJSON = (try? JSONEncoder().encode(excludingIDs.sorted())).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
         let rows: [RowData] = (try? database.queue.read { db in
             try Row.fetchAll(db, sql: """
                 SELECT f.id, f.file_name, f.current_path, e.category
@@ -56,28 +74,27 @@ public struct ProactiveEngine: Sendable {
                   AND lower(f.current_path) NOT LIKE '%/third_party/%'
                   AND lower(f.current_path) NOT LIKE '%/vendor/%'
                   AND e.category IN ('tax_return', 'invoice_receipt', 'bank_doc', 'id_proof', 'resume', 'contract', 'travel', 'credentials')
+                  AND f.id NOT IN (SELECT value FROM json_each(?))
+                GROUP BY f.id
                 ORDER BY f.modified_at DESC
                 LIMIT ?
-                """, arguments: [max(limit * 2, limit)]).map { row in
+                """, arguments: [excludedJSON, limit]).map { row in
                 RowData(id: row["id"], name: row["file_name"], path: row["current_path"], category: row["category"])
             }
         }) ?? []
 
-        return rows
-            .filter { !excludingIDs.contains($0.id) }
-            .prefix(limit)
-            .map { r in
+        return rows.map { r in
             let (folder, reason): (String, String) = {
                 switch r.category {
-                case "tax_return": return ("~/Documents/Finance/Tax", "Tax return sitting in Downloads")
-                case "invoice_receipt": return ("~/Documents/Finance/Receipts", "Receipt/invoice detected")
-                case "bank_doc": return ("~/Documents/Finance/Bank", "Bank document detected")
-                case "id_proof": return ("~/Documents/Identity", "ID document detected in Downloads")
-                case "credentials": return ("~/Documents/Recovery", "Recovery/credentials kit detected")
-                case "resume": return ("~/Documents/Career", "Resume/CV in Downloads")
-                case "contract": return ("~/Documents/Legal/Contracts", "Contract/agreement detected")
-                case "travel": return ("~/Documents/Travel", "Travel/ticket document detected")
-                default: return ("~/Documents", "Categorized document")
+                case "tax_return": return ("~/Documents/Finance/Tax", "Looks like a tax return")
+                case "invoice_receipt": return ("~/Documents/Finance/Receipts", "Looks like a receipt or invoice")
+                case "bank_doc": return ("~/Documents/Finance/Bank", "Looks like a bank document")
+                case "id_proof": return ("~/Documents/Identity", "Looks like an ID document")
+                case "credentials": return ("~/Documents/Recovery", "Looks like recovery codes or credentials")
+                case "resume": return ("~/Documents/Career", "Looks like a resume")
+                case "contract": return ("~/Documents/Legal/Contracts", "Looks like a contract")
+                case "travel": return ("~/Documents/Travel", "Looks like a travel document")
+                default: return ("~/Documents", "Looks like a document")
                 }
             }()
             return TriageSuggestion(

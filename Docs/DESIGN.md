@@ -64,7 +64,8 @@ The preview uses PDFKit for a known PDF page, AVKit for a known media timestamp,
 | `⌥Space` or `⌃⌥Space` | Open the command bar. The selected preset persists. The menu-bar glyph remains available when both shortcuts are occupied. |
 | `↑` / `↓` | Change the selected result. |
 | `↵` / `⌘↵` | Open the selected result or reveal it in Finder. In Do, review the proposed plan before using Return to run it. |
-| `→` or Space on a focused result | Open or toggle the preview. |
+| `→` at the end of the query, or Space on a focused result | Open the preview. Earlier in the text `→` moves the caret. |
+| `⌥⌘C` | Copy the selected file's path. `⌘C` still copies text. |
 | `⌘K` | Open the action popover. Type to fuzzy-filter **Open**, **Show in Finder**, **Quick Look**, **Copy path**, **Ask about this file**, **Move to…**, and **Move to Trash**. |
 | `⌘M` / `⌘⌫` | Choose a move destination and preview it, or show a Trash confirmation. |
 | `⌘Z` | Open the undo review for an eligible recent batch. |
@@ -79,7 +80,7 @@ The main window uses `NavigationSplitView` with a 220 pt sidebar and a nominal m
 | **Inbox** | A drop target and native **Add Files…** and **Add Folder…** pickers. The copy explains that indexing reads the selected files in place. The watched folder list distinguishes **Watching** and **Unplugged**. |
 | **Library** | Separate list and preview panes with **All**, **Screenshots**, **PDFs**, **Images**, **Code**, and **Docs** filters. Rows show filename, indexed snippet, and size. **Copy Extracted Text** reads the selected file's stored text chunks in order. |
 | **Cleanup** | Four categories cover exact duplicates, near-duplicate suggestions, old installers, and old screenshots. The active category has an Ore border. Selection starts empty. Near-duplicates have individual selection and no bulk **Select All**. **Review Trash…** shows the paths and total size before **Move to Trash**. A successful batch shows an **Undo** strip that opens the same review used by History. |
-| **Rules** | A natural-language draft resolves into editable **Source**, **Kind**, **Contains**, and **Destination** chips around a **Move files** action. The deterministic parser supplies quick edits and **Compile Rule** can use the available fallback. Saved rules can be edited or removed. **Dry Run** queries the local index, displays the affected files, and exposes **Apply with Undo**. The destination must be available when preparing the dry run. |
+| **Rules** | A natural-language draft resolves into editable **Source**, **Kind**, **Contains**, and **Destination** chips around a **Move files** action. The deterministic parser supplies quick edits and **Create Rule** can use the available fallback. Saved rules can be edited or removed. **Preview** queries the local index and opens the same editor as Do: leave files out, change names or the destination, then run it with undo. A missing destination folder is created when the rule runs. |
 | **History** | **File Actions** shows batches by time, file count, and undo status. **MCP Agent Calls** shows a separate read-only audit of tool names, summaries, and timestamps while that tab is visible. |
 
 ### Undo and trust states

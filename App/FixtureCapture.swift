@@ -90,12 +90,13 @@ enum FixtureCapture {
             try fixture.seed()
 
             let appearances: [(suffix: String, name: NSAppearance.Name)] =
-                configuration.screen == "all"
+                ["all", "states"].contains(configuration.screen)
                     ? [("dark", .darkAqua), ("light", .aqua)]
                     : [(configuration.appearance == .aqua ? "light" : "dark", configuration.appearance)]
-            let screens = configuration.screen == "all"
-                ? ["command-bar", "main-window", "undo-sheet", "first-run", "settings"]
-                : [configuration.screen]
+            let canonical = ["command-bar", "main-window", "undo-sheet", "first-run", "settings"]
+            let states = ["bar-states", "window-states", "keyboard-check"]
+            let screens = configuration.screen == "all" ? canonical : configuration.screen == "states" ? states : [configuration.screen]
+            if !Set(screens).isDisjoint(with: states) { try await fixture.seedDocuments() }
 
             for (suffix, appearanceName) in appearances {
                 let appearance = NSAppearance(named: appearanceName)
@@ -151,6 +152,20 @@ enum FixtureCapture {
                 configuration: configuration,
                 appearance: appearance
             )
+        case "bar-states":
+            try await captureBarStates(fixture: fixture, configuration: configuration, suffix: suffix, appearance: appearance)
+        case "window-states":
+            for section in SidebarItem.allCases {
+                try await captureWindow(
+                    rootView: DowseMainWindow(state: fixture.state, selection: section),
+                    size: NSSize(width: 1000, height: 640),
+                    named: "window-\(section.rawValue.lowercased())-\(suffix)",
+                    configuration: configuration,
+                    appearance: appearance
+                )
+            }
+        case "keyboard-check":
+            if suffix == "dark" { try await checkKeyboard(fixture: fixture, configuration: configuration) }
         default:
             FileHandle.standardError.write(Data("unknown fixture screen\n".utf8))
         }
@@ -222,6 +237,122 @@ enum FixtureCapture {
             materialBackground: true,
             appearance: appearance
         )
+    }
+
+    /// Captures must not depend on this Mac's battery: indexing pauses below 20%.
+    nonisolated static let steadyPower = ThrottleProbe(
+        readBatteryLevel: { 100 }, readOnBattery: { false }, readLowPowerMode: { false },
+        readThermalState: { .nominal }, readLidClosed: { false }, readNetworkCostly: { false }
+    )
+
+    /// Every state of the Command Bar, reached through the same calls typing would make.
+    private static func captureBarStates(fixture: FixtureData, configuration: Configuration, suffix: String, appearance: NSAppearance?) async throws {
+        let state = fixture.state
+        func shoot(_ name: String, wide: Bool = false) async throws {
+            let size = NSSize(width: wide ? 1100 : 760, height: 500)
+            try await captureWindow(
+                rootView: CommandBarContainerView(host: CommandBarHost(state: state)).frame(width: size.width, height: size.height),
+                size: size, named: "bar-\(name)-\(suffix)", configuration: configuration, appearance: appearance
+            )
+        }
+        func type(_ text: String) async throws {
+            state.query = text
+            state.search()
+            try await pause(1.2)
+        }
+        state.showPreview = false
+        try await type("")
+        try await shoot("recent")
+        try await type("lease renewal")
+        try await shoot("answer")
+        state.showPreview = true
+        try await shoot("preview", wide: true)
+        state.showPreview = false
+        try await type("passport expiry")
+        try await shoot("hidden-answer")
+        try await type("recipt may")
+        try await shoot("no-results")
+        try await type("kind:pdf in:\"Lease 2027.pdf\" rent")
+        try await shoot("filters")
+
+        for (name, question) in [
+            ("ask-empty", nil), ("ask-answer", "when is the lease renewal notice due"),
+            ("ask-conflict", "what is the dentist appointment date"), ("ask-none", "who won the 1998 chess final")
+        ] {
+            try await type("? " + (question ?? ""))
+            if question != nil {
+                state.runAsk()
+                for _ in 0..<60 where state.askIsLoading { try await pause(0.5) }
+            }
+            try await shoot(name)
+        }
+
+        try await type("receipt")
+        try await type("> ")
+        try await shoot("do-intro")
+        try await type("receipt")
+        try await type("> prefix with 2026-")
+        state.buildChorePreview()
+        try await pause(1.5)
+        if let rows = state.doEditor?.rows, rows.count > 1 {
+            state.doEditor?.updateProposedName(id: rows[1].id, newName: rows[0].proposedName)
+        }
+        try await shoot("do-conflict")
+        try await type("receipt")
+        try await type("> zip as Receipts")
+        state.buildChorePreview()
+        try await pause(1.5)
+        try await shoot("do-zip")
+        try await type("")
+    }
+
+    /// Sends real key events to the real panel and logs what happened. Covers the parts of
+    /// the Command Bar that only exist at the AppKit boundary: focus, caret and shortcuts.
+    private static func checkKeyboard(fixture: FixtureData, configuration: Configuration) async throws {
+        let state = fixture.state
+        state.query = ""
+        state.search()
+        let controller = CommandBarController()
+        controller.present { CommandBarContainerView(host: CommandBarHost(state: state), onResize: { controller.resize(wide: $0) }) }
+        NSApp.activate(ignoringOtherApps: true)
+        try await pause(1.5)
+        guard let panel = controller.panel else { return }
+        func key(_ characters: String, code: UInt16, flags: NSEvent.ModifierFlags = []) async throws {
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                if let event = NSEvent.keyEvent(
+                    with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: panel.windowNumber, context: nil, characters: characters,
+                    charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code
+                ) { NSApp.sendEvent(event) }
+            }
+            try await pause(0.25)
+        }
+        func expect(_ name: String, _ condition: Bool) {
+            log("\(condition ? "PASS" : "FAIL") \(name) [query=\(state.query) selection=\(state.selection) preview=\(state.showPreview)]", to: configuration)
+        }
+        let down = String(UnicodeScalar(NSDownArrowFunctionKey)!), right = String(UnicodeScalar(NSRightArrowFunctionKey)!)
+        let left = String(UnicodeScalar(NSLeftArrowFunctionKey)!)
+        try await key(down, code: 125, flags: [.numericPad, .function])
+        expect("down arrow moves through recent files", state.selection == 1)
+        for letter in "receipt" { try await key(String(letter), code: 0) }
+        try await pause(0.8)
+        expect("typing searches", state.query == "receipt" && !state.results.isEmpty)
+        try await key(down, code: 125, flags: [.numericPad, .function])
+        expect("down arrow moves through results", state.selection == 1 && state.userMovedSelection)
+        try await key(left, code: 123, flags: [.numericPad, .function])
+        try await key(right, code: 124, flags: [.numericPad, .function])
+        expect("right arrow inside text only moves the caret", !state.showPreview)
+        try await key(right, code: 124, flags: [.numericPad, .function])
+        expect("right arrow at the end opens the preview", state.showPreview)
+        state.showPreview = false
+        state.query = ""
+        state.search()
+        try await pause(0.5)
+        for letter in "? due" { try await key(String(letter), code: 0) }
+        expect("switching to Ask keeps focus and text", state.query == "? due")
+        controller.dismiss()
+        state.query = ""
+        state.search()
     }
 
     private static func captureMainWindow(configuration: Configuration, suffix: String, appearance: NSAppearance?) async throws {
@@ -499,6 +630,62 @@ final class FixtureData {
             .write(to: downloads.appendingPathComponent("invoice-october.pdf"))
 
         state.refreshStatus()
+    }
+
+    /// Realistic documents for the state captures, indexed through the normal pipeline.
+    /// All names, dates and amounts are invented.
+    func seedDocuments() async throws {
+        let downloads = root.appendingPathComponent("Downloads", isDirectory: true)
+        let documents = root.appendingPathComponent("Documents", isDirectory: true)
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        let filler = "This page sets out the general terms that apply to the home and its shared areas."
+        try Self.writePDF([
+            "Lease agreement for 14 Harbour Street.\nMonthly rent is $1,450.00, paid on the first of the month.", filler, filler,
+            "Lease renewal notice is due by 31 January 2027.\nSend it in writing to the building office.",
+            "The lease ends on 30 April 2027 unless a renewal is agreed."
+        ], to: documents.appendingPathComponent("Lease 2027.pdf"))
+        try Self.writePDF(["Sample travel passport.\nExpiry date: 14 March 2031."], to: downloads.appendingPathComponent("Sample passport.pdf"))
+        try Self.writePDF(["City Dental receipt\nTotal paid $84.00 on 3 May 2026."], to: downloads.appendingPathComponent("City Dental receipt.pdf"))
+        try Self.writePDF(["Harbour Air booking\nBooking reference REF-7K2M9 for 12 June 2026."], to: downloads.appendingPathComponent("Harbour Air ticket.pdf"))
+        let texts: [(URL, String)] = [
+            (documents.appendingPathComponent("Dentist letter.txt"), "Your dentist appointment date is 12 February 2027 at 09:30."),
+            (documents.appendingPathComponent("Calendar notes.txt"), "Dentist appointment date moved to 19 February 2027."),
+            (documents.appendingPathComponent("Trip plan.md"), "# Trip plan\nHotel near the harbour, two nights."),
+            (documents.appendingPathComponent("Trip plan copy.md"), "# Trip plan\nHotel near the harbour, two nights."),
+            (downloads.appendingPathComponent("Trip plan.md"), "# Trip plan\nHotel near the harbour, two nights.")
+        ]
+        for (url, text) in texts { try Data(text.utf8).write(to: url) }
+        for folder in [downloads, documents] {
+            for url in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
+                state.indexSingleFile(url: url)
+            }
+        }
+        for name in ["Trips", "Home"] {
+            let rule = CompiledRule(name: "Move PDF files from Downloads → \(name)", sourceFolderContains: "Downloads", fileExtension: "pdf",
+                                    destinationPath: root.appendingPathComponent(name).path)
+            savedRules.append(rule)
+        }
+        try state.database.setSetting(String(decoding: try JSONEncoder().encode(savedRules), as: UTF8.self), forKey: "savedRulesJSON")
+        try await Task.sleep(for: .seconds(6))
+        state.toastMessage = nil
+        state.refreshInboxCount()
+    }
+
+    private var savedRules: [CompiledRule] = []
+
+    private static func writePDF(_ pages: [String], to url: URL) throws {
+        var box = CGRect(x: 0, y: 0, width: 420, height: 560)
+        guard let context = CGContext(url as CFURL, mediaBox: &box, nil) else { throw CocoaError(.fileWriteUnknown) }
+        for page in pages {
+            context.beginPDFPage(nil)
+            let text = NSAttributedString(string: page, attributes: [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.black])
+            let frame = CTFramesetterCreateFrame(
+                CTFramesetterCreateWithAttributedString(text), CFRange(), CGPath(rect: box.insetBy(dx: 40, dy: 50), transform: nil), nil
+            )
+            CTFrameDraw(frame, context)
+            context.endPDFPage()
+        }
+        context.closePDF()
     }
 
     /// Real undo rows derived from the engine's planUndo.

@@ -16,12 +16,24 @@ public final class ChoreExecutor: @unchecked Sendable {
         self.ledger = ledger
     }
 
-    public enum ValidationError: Error, Equatable {
+    public enum ValidationError: LocalizedError, Equatable {
+        case conflicts([String])
         case noFiles
         case fileMissing(String)
         case nothingChanges
         case wrongFileType(String, expected: String)
         case qualityOutOfRange
+
+        public var errorDescription: String? {
+            switch self {
+            case .conflicts(let problems): problems.first ?? "Some files conflict."
+            case .noFiles: "No files are selected."
+            case .fileMissing(let path): "“\((path as NSString).lastPathComponent)” is no longer there."
+            case .nothingChanges: "Nothing would change."
+            case .wrongFileType(let name, let expected): "“\(name)” isn’t a \(expected)."
+            case .qualityOutOfRange: "Quality must be between 1% and 100%."
+            }
+        }
     }
 
     // MARK: - Preview
@@ -212,6 +224,37 @@ public final class ChoreExecutor: @unchecked Sendable {
             return try executeCreationTransform(intentDescription: intentDescription, destination: output) { staging in
                 try Self.zip(files: files, into: staging)
             }
+        }
+    }
+
+    /// Runs exactly what the editor shows: only ticked files, with the edited names and
+    /// destination. Conflicts are rechecked first, because the disk may have changed since.
+    @discardableResult
+    public func execute(_ editor: DoChoreEditor, intentDescription: String) throws -> UUID {
+        var editor = editor
+        editor.recalculate()
+        guard editor.includedCount > 0 else { throw ValidationError.noFiles }
+        guard editor.warnings.isEmpty else { throw ValidationError.conflicts(editor.warnings) }
+
+        let files = editor.includedRows.map(\.sourceURL)
+        switch editor.plan {
+        case .move, .rename, nil:
+            for file in files where !fileManager.fileExists(atPath: file.path) {
+                throw ValidationError.fileMissing(file.path)
+            }
+            if editor.willCreateDestination {
+                try fileManager.createDirectory(at: editor.destination, withIntermediateDirectories: true)
+            }
+            let moves = editor.includedRows.map { MovePlan(source: $0.sourceURL, destination: editor.targetURL(for: $0)) }
+            return try ledger.executeMoves(moves, intentDescription: intentDescription)
+        case .zip:
+            return try execute(.zip(files: files, output: editor.targetURL(for: editor.includedRows[0])), intentDescription: intentDescription)
+        case .mergePDFs:
+            return try execute(.mergePDFs(files: files, output: editor.targetURL(for: editor.includedRows[0])), intentDescription: intentDescription)
+        case .convertImages(_, let format, _):
+            return try execute(.convertImages(files: files, format: format, outputDirectory: editor.destination), intentDescription: intentDescription)
+        case .compressImages(_, let quality, _):
+            return try execute(.compressImages(files: files, qualityPercent: quality, outputDirectory: editor.destination), intentDescription: intentDescription)
         }
     }
 

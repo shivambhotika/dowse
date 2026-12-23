@@ -38,6 +38,12 @@ public final class CommandBarPanel: NSPanel {
     override public var canBecomeKey: Bool { true }
     override public var canBecomeMain: Bool { false }
 
+    /// The live text editor behind the query field, while it has focus. Looked up on the panel
+    /// itself because `NSApp.keyWindow` isn't dependable for a non-activating panel.
+    @MainActor public static var fieldEditor: NSTextView? {
+        NSApp.windows.lazy.compactMap { $0 as? CommandBarPanel }.first?.firstResponder as? NSTextView
+    }
+
     /// Centred horizontally, ~20% from the top of the active screen.
     public func positionOnActiveScreen() {
         let screen = NSScreen.main ?? NSScreen.screens.first
@@ -166,8 +172,8 @@ public struct CommandBarRow: Identifiable, Sendable {
     public let snippet: String?
     public let location: String?
     public let fullPath: String?
+    /// Why this file is here, for rows whose name and snippet don't already show it.
     public let reason: String?
-    public let matchCount: Int
     public let kindIcon: String
     public let kindTint: Color
     public let matchRanges: [Range<String.Index>]
@@ -181,8 +187,7 @@ public struct CommandBarRow: Identifiable, Sendable {
         kindTint: Color,
         matchRanges: [Range<String.Index>],
         fullPath: String? = nil,
-        reason: String? = nil,
-        matchCount: Int = 1
+        reason: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -190,7 +195,6 @@ public struct CommandBarRow: Identifiable, Sendable {
         self.location = location
         self.fullPath = fullPath
         self.reason = reason
-        self.matchCount = matchCount
         self.kindIcon = kindIcon
         self.kindTint = kindTint
         self.matchRanges = matchRanges
@@ -227,7 +231,13 @@ public struct CommandBarView: View {
     let onRemoveFilters: (() -> Void)?
     let closeSuggestions: [String]
     let onSelectSuggestion: ((String) -> Void)?
-    @State private var revealedSensitiveValue = false
+    /// Words to pick out inside snippets.
+    let highlightTerms: [String]
+    /// Ask and Do content. They share this view's header so the query field stays the same
+    /// field: swapping it when "?" is typed would drop focus and select what was typed.
+    let modeContent: AnyView?
+    /// Changes when the container wants typing to continue in the query field.
+    let focusRequest: Int
     @FocusState private var queryFocused: Bool
     @FocusState private var focusedRow: Int?
 
@@ -252,7 +262,10 @@ public struct CommandBarView: View {
         onRemoveToken: ((FilterToken) -> Void)? = nil,
         onRemoveFilters: (() -> Void)? = nil,
         closeSuggestions: [String] = [],
-        onSelectSuggestion: ((String) -> Void)? = nil
+        onSelectSuggestion: ((String) -> Void)? = nil,
+        highlightTerms: [String] = [],
+        modeContent: AnyView? = nil,
+        focusRequest: Int = 0
     ) {
         _query = query
         _selection = selection
@@ -273,15 +286,22 @@ public struct CommandBarView: View {
         self.onRemoveFilters = onRemoveFilters
         self.closeSuggestions = closeSuggestions
         self.onSelectSuggestion = onSelectSuggestion
+        self.highlightTerms = highlightTerms
+        self.modeContent = modeContent
+        self.focusRequest = focusRequest
     }
 
     public var body: some View {
         VStack(spacing: 0) {
             header
             Divider().overlay(DesignSystem.hairline)
-            resultsList
-            Divider().overlay(DesignSystem.hairline)
-            footer
+            if let modeContent {
+                modeContent
+            } else {
+                resultsList
+                Divider().overlay(DesignSystem.hairline)
+                footer
+            }
         }
         .frame(width: 760, height: 500)
         .background { if !isEmbedded { panelBackground } }
@@ -304,6 +324,23 @@ public struct CommandBarView: View {
 
     // MARK: - Header (60 pt)
 
+    /// Focus with the caret at the end. AppKit selects a field's whole text when it gains
+    /// focus, so the next key would otherwise replace the query.
+    private func focusQuery() {
+        queryFocused = true
+        DispatchQueue.main.async {
+            CommandBarPanel.fieldEditor?.moveToEndOfDocument(nil)
+        }
+    }
+
+    private var placeholder: String {
+        switch mode {
+        case .search: "Search files"
+        case .ask: "Ask about your files"
+        case .do: "Describe a file chore"
+        }
+    }
+
     private var header: some View {
         HStack(spacing: 10) {
             if mode != .search {
@@ -320,18 +357,25 @@ public struct CommandBarView: View {
                     )
                     .accessibilityLabel(Text(mode == .ask ? "Ask mode" : "Do mode"))
             }
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 17))
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            TextField("Search files", text: $query)
+            if mode == .search {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 17))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            TextField(placeholder, text: $query)
                 .textFieldStyle(.plain)
                 .font(DesignSystem.queryFont)
                 .focused($queryFocused)
-                .onAppear { queryFocused = true }
+                .onAppear { queryFocused = true } // selects a previous query, so typing replaces it
+                .onChange(of: focusRequest) { _, _ in focusQuery() }
                 .onSubmit(onSubmit)
-                .accessibilityLabel(Text("Search query"))
-            Spacer()
+                .accessibilityLabel(Text(placeholder))
+            if mode != .search {
+                Button(action: onSubmit) { DesignSystem.Keycap("↵") }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(mode == .ask ? "Ask" : "Preview or run chore"))
+            }
             ForEach(tokens) { token in
                 HStack(spacing: 4) {
                     Text(token.label)
@@ -368,21 +412,25 @@ public struct CommandBarView: View {
     private var resultsList: some View {
         VStack(spacing: 0) {
             if let card = answerCard, mode == .search, !query.isEmpty {
-                answerCardView(card)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 10)
-                    .padding(.bottom, 6)
-                    .onChange(of: card.value) { _, _ in revealedSensitiveValue = false }
+                // A new identity per card, so revealing one hidden value never reveals the next.
+                AnswerCardView(card: card, onCopy: onCopyAnswerCard, onShowSource: onShowAnswerSource)
+                    .id("\(card.fileID)|\(card.label)|\(card.value)")
+                    .padding(.horizontal, 8)
+                    .padding(.top, 8)
+                    .padding(.bottom, 4)
             }
             Group {
                 if groups.isEmpty {
                     VStack(alignment: .leading, spacing: 11) {
                         if query.isEmpty {
-                            Text("Search files and their contents").font(.system(size: 15, weight: .medium))
-                            Label("?  Ask a question with sources", systemImage: "quote.bubble")
-                            Label(">  Do a file chore", systemImage: "arrow.right.square")
+                            Text("Search files and their contents")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(.primary)
+                            modeHints
                         } else {
-                            Text("No match for “\(query)”").font(.system(size: 15, weight: .medium))
+                            Text("No match for “\(query)”")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(.primary)
                             HStack(spacing: 8) {
                                 if !tokens.isEmpty, let onRemoveFilters {
                                     Button("Remove filters", action: onRemoveFilters)
@@ -391,9 +439,8 @@ public struct CommandBarView: View {
                                 }
                             }
                             if !closeSuggestions.isEmpty {
-                                Text("Close filenames")
+                                Text("Did you mean")
                                     .font(DesignSystem.sectionLabelFont)
-                                    .foregroundStyle(.tertiary)
                                     .padding(.top, 4)
                                 ForEach(closeSuggestions.prefix(2), id: \.self) { suggestion in
                                     Button(suggestion) {
@@ -401,8 +448,11 @@ public struct CommandBarView: View {
                                     }
                                     .buttonStyle(.plain)
                                     .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundStyle(DesignSystem.accentText)
+                                    .foregroundStyle(.primary)
                                 }
+                            } else {
+                                Text("Try fewer words, or type ? to ask a question.")
+                                    .font(.system(size: 12.5))
                             }
                         }
                     }
@@ -449,15 +499,10 @@ public struct CommandBarView: View {
                                     }
                                 }
                                 if query.isEmpty {
-                                    HStack(spacing: 16) {
-                                        Text("? Ask a question")
-                                        Text("> Do a file chore")
-                                    }
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(.tertiary)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 12)
+                                    modeHints
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.horizontal, 16)
+                                        .padding(.vertical, 14)
                                 }
                             }
                         }
@@ -470,57 +515,24 @@ public struct CommandBarView: View {
         .frame(maxHeight: .infinity)
     }
 
-    private func answerCardView(_ card: AnswerCard) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(card.label)
-                    .font(DesignSystem.sectionLabelFont)
-                    .foregroundStyle(.secondary)
-                if card.isSensitive && !revealedSensitiveValue {
-                    HStack(spacing: 8) {
-                        Text("Hidden for privacy")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                        Button("Reveal") {
-                            revealedSensitiveValue = true
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
+    /// The two other modes, as buttons that type their prefix for you.
+    private var modeHints: some View {
+        HStack(spacing: 18) {
+            ForEach([("?", "Ask a question"), (">", "Do a file chore")], id: \.0) { prefix, title in
+                Button {
+                    query = prefix + " "
+                    focusQuery()
+                } label: {
+                    HStack(spacing: 6) {
+                        DesignSystem.Keycap(prefix)
+                        Text(title).font(.system(size: 12))
                     }
-                } else {
-                    Text(card.value)
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .textSelection(.enabled)
+                    .foregroundStyle(.secondary)
+                    .contentShape(Rectangle())
                 }
-                let loc = card.pageNumber.map { "\(card.fileName), page \($0)" } ?? card.fileName
-                Text(loc)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
+                .buttonStyle(.plain)
             }
-            Spacer()
-            if !card.isSensitive || revealedSensitiveValue {
-                Button("Copy") {
-                    onCopyAnswerCard?(card)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-            Button("Show source") {
-                onShowAnswerSource?(card)
-            }
-            .buttonStyle(DesignSystem.OreButtonStyle())
-            .controlSize(.small)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(DesignSystem.rowSelected)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(DesignSystem.ore.opacity(0.4), lineWidth: 1)
-        )
     }
 
     /// Groups with stable global row indices baked in, so keyboard selection maps
@@ -539,12 +551,12 @@ public struct CommandBarView: View {
         return output
     }
 
-    /// Plain 11 pt tertiary labels with no background (DESIGN 4) — not bands.
+    /// Plain 11 pt labels with no background (DESIGN 4) — not bands.
     private func sectionLabel(_ label: String) -> some View {
         HStack {
             Text(label)
                 .font(DesignSystem.sectionLabelFont)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
             Spacer()
         }
         .padding(.horizontal, 16)
@@ -578,7 +590,7 @@ public struct CommandBarView: View {
                     .font(DesignSystem.bodyFont)
                     .lineLimit(1)
                 if let snippet = row.snippet {
-                    Text(snippet)
+                    highlightedSnippet(snippet)
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -590,26 +602,38 @@ public struct CommandBarView: View {
                 }
             }
             Spacer()
-            if row.matchCount > 1 {
-                Text("\(row.matchCount) matches")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(DesignSystem.accentText)
-                    .lineLimit(1)
-            }
             if let location = row.location {
                 Text(location)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .layoutPriority(1)
             }
         }
-        .padding(.horizontal, 16)
+        // The selection fill is inset by the same amount on every row, so content stays put
+        // as the selection moves.
+        .padding(.horizontal, 8)
         .frame(height: 44) // fixed row height: results update in place without jumps
         .background(selected ? DesignSystem.rowSelected : .clear)
-        .clipShape(RoundedRectangle(cornerRadius: selected ? 8 : 0, style: .continuous))
-        .padding(.horizontal, selected ? 8 : 0)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text("\(row.title), \(row.kindIcon), \(row.location ?? ""), match"))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(.horizontal, 8)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text([row.title, row.snippet ?? row.reason, row.location].compactMap { $0 }.joined(separator: ", ")))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// Search words inside a snippet get the same accent as in filenames.
+    private func highlightedSnippet(_ snippet: String) -> Text {
+        var styled = AttributedString(snippet)
+        for term in highlightTerms where term.count > 2 {
+            var start = styled.startIndex
+            while start < styled.endIndex,
+                  let range = styled[start...].range(of: term, options: [.caseInsensitive, .diacriticInsensitive]) {
+                styled[range].foregroundColor = DesignSystem.accentText
+                start = range.upperBound
+            }
+        }
+        return Text(styled)
     }
 
     /// Matched text highlighted in the accent colour, not a background box (§3).
@@ -642,6 +666,7 @@ public struct CommandBarView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             Spacer()
+            if !groups.isEmpty {
             Button(action: onSubmit) {
                 HStack(spacing: 4) {
                     Text("Open")
@@ -660,9 +685,56 @@ public struct CommandBarView: View {
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
             .accessibilityLabel(Text("Open actions panel"))
+            }
         }
         .padding(.horizontal, 16)
         .frame(height: 40)
+    }
+}
+
+/// A fact found in one of the matching files, shown above the results with its source.
+struct AnswerCardView: View {
+    let card: AnswerCard
+    let onCopy: ((AnswerCard) -> Void)?
+    let onShowSource: ((AnswerCard) -> Void)?
+    @State private var isRevealed = false
+
+    private var isHidden: Bool { card.isSensitive && !isRevealed }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(card.label)
+                    .font(DesignSystem.sectionLabelFont)
+                    .foregroundStyle(.secondary)
+                Text(isHidden ? "Hidden for privacy" : card.value)
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(isHidden ? .secondary : .primary)
+                    .textSelection(.enabled)
+                Text(card.pageNumber.map { "\(card.fileName), page \($0)" } ?? card.fileName)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer(minLength: 12)
+            if isHidden {
+                Button("Reveal") { isRevealed = true }
+            } else {
+                Button("Copy") { onCopy?(card) }
+            }
+            Button("Show source") { onShowSource?(card) }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .background(DesignSystem.rowSelected)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(DesignSystem.hairline, lineWidth: 1)
+        )
     }
 }
 
@@ -677,8 +749,8 @@ public struct ActionPanelItem: Identifiable, Sendable {
     public static let standard: [ActionPanelItem] = [
         ActionPanelItem(id: "open", title: "Open", keycap: "↵", isDestructive: false, isDividerBefore: false),
         ActionPanelItem(id: "reveal", title: "Show in Finder", keycap: "⌘↵", isDestructive: false, isDividerBefore: false),
-        ActionPanelItem(id: "quicklook", title: "Quick Look", keycap: "Space", isDestructive: false, isDividerBefore: false),
-        ActionPanelItem(id: "copypath", title: "Copy path", keycap: "⌘C", isDestructive: false, isDividerBefore: false),
+        ActionPanelItem(id: "quicklook", title: "Quick Look", keycap: "→", isDestructive: false, isDividerBefore: false),
+        ActionPanelItem(id: "copypath", title: "Copy path", keycap: "⌥⌘C", isDestructive: false, isDividerBefore: false),
         ActionPanelItem(id: "ask", title: "Ask about this file", keycap: nil, isDestructive: false, isDividerBefore: false),
         ActionPanelItem(id: "move", title: "Move to…", keycap: "⌘M", isDestructive: false, isDividerBefore: true),
         ActionPanelItem(id: "trash", title: "Move to Trash", keycap: "⌘⌫", isDestructive: true, isDividerBefore: false)

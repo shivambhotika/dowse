@@ -82,6 +82,9 @@ public struct SplitPreviewView: View {
     public let mediaTimestampMs: Int?
     public let onOpen: () -> Void
     public let onReveal: () -> Void
+    /// "2 of 5" plus stepping, shown when the file contains several matches.
+    public let matchPosition: (index: Int, count: Int)?
+    public let onStepMatch: (Int) -> Void
 
     public init(
         path: String,
@@ -91,7 +94,9 @@ public struct SplitPreviewView: View {
         lineStart: Int? = nil,
         mediaTimestampMs: Int? = nil,
         onOpen: @escaping () -> Void,
-        onReveal: @escaping () -> Void
+        onReveal: @escaping () -> Void,
+        matchPosition: (index: Int, count: Int)? = nil,
+        onStepMatch: @escaping (Int) -> Void = { _ in }
     ) {
         self.path = path
         self.fileName = fileName
@@ -101,6 +106,8 @@ public struct SplitPreviewView: View {
         self.mediaTimestampMs = mediaTimestampMs
         self.onOpen = onOpen
         self.onReveal = onReveal
+        self.matchPosition = matchPosition
+        self.onStepMatch = onStepMatch
     }
 
     private var url: URL { URL(fileURLWithPath: path) }
@@ -119,6 +126,8 @@ public struct SplitPreviewView: View {
                 Text(fileName)
                     .font(.system(size: 12, weight: .semibold))
                     .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(path)
                 if let locationBadge {
                     Text(locationBadge)
                         .font(DesignSystem.monoFont)
@@ -135,12 +144,14 @@ public struct SplitPreviewView: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
                 .help("Show in Finder (⌘↵)")
+                .accessibilityLabel("Show in Finder")
                 Button(action: onOpen) {
                     Image(systemName: "arrow.up.forward.square")
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
                 .help("Open (↵)")
+                .accessibilityLabel("Open file")
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -170,6 +181,28 @@ public struct SplitPreviewView: View {
                 }
             }
 
+            if let matchPosition, matchPosition.count > 1 {
+                Divider().overlay(DesignSystem.hairline)
+                HStack(spacing: 10) {
+                    Text("Match \(matchPosition.index + 1) of \(matchPosition.count)")
+                        .font(.system(size: 11, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button { onStepMatch(-1) } label: { Image(systemName: "chevron.up").frame(width: 20, height: 20).contentShape(Rectangle()) }
+                        .disabled(matchPosition.index == 0)
+                        .help("Previous match")
+                        .accessibilityLabel("Previous match")
+                    Button { onStepMatch(1) } label: { Image(systemName: "chevron.down").frame(width: 20, height: 20).contentShape(Rectangle()) }
+                        .disabled(matchPosition.index >= matchPosition.count - 1)
+                        .help("Next match")
+                        .accessibilityLabel("Next match")
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 12)
+                .frame(height: 30)
+            }
+
             if let snippet, !snippet.isEmpty {
                 Divider().overlay(DesignSystem.hairline)
                 Text(snippet)
@@ -189,6 +222,11 @@ struct PDFJumpPreview: NSViewRepresentable {
     let url: URL
     let pageNumber: Int?
 
+    /// Remembers the last jump, so a redraw doesn't pull the reader back to the match
+    /// after they have scrolled away from it.
+    final class Coordinator { var shown: (url: URL, page: Int?)? }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeNSView(context: Context) -> PDFView {
         let view = PDFView()
         view.autoScales = true
@@ -198,6 +236,8 @@ struct PDFJumpPreview: NSViewRepresentable {
     }
 
     func updateNSView(_ pdfView: PDFView, context: Context) {
+        if let shown = context.coordinator.shown, shown.url == url, shown.page == pageNumber { return }
+        context.coordinator.shown = (url, pageNumber)
         if pdfView.document?.documentURL != url {
             pdfView.document = PDFDocument(url: url)
         }
@@ -234,6 +274,9 @@ struct MediaJumpPreview: NSViewRepresentable {
     let url: URL
     let timestampMs: Int
 
+    final class Coordinator { var shownMs: Int? }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeNSView(context: Context) -> AVPlayerView {
         let view = AVPlayerView()
         view.controlsStyle = .inline
@@ -241,6 +284,7 @@ struct MediaJumpPreview: NSViewRepresentable {
         view.player = player
         let target = CMTime(value: Int64(timestampMs), timescale: 1000)
         player.seek(to: target)
+        context.coordinator.shownMs = timestampMs
         return view
     }
 
@@ -249,7 +293,10 @@ struct MediaJumpPreview: NSViewRepresentable {
         if currentAssetURL != url {
             let player = AVPlayer(url: url)
             view.player = player
+            context.coordinator.shownMs = nil
         }
+        guard context.coordinator.shownMs != timestampMs else { return }
+        context.coordinator.shownMs = timestampMs
         let target = CMTime(value: Int64(timestampMs), timescale: 1000)
         view.player?.seek(to: target)
     }
