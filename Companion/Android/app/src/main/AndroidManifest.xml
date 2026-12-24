@@ -5,9 +5,9 @@
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <application
         android:allowBackup="false"
-        android:icon="@drawable/dowse_mark"
+        android:icon="@mipmap/ic_launcher"
         android:label="Dowse"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:theme="@style/Theme.Dowse">
         <activity
             android:name=".MainActivity"
             android:exported="true"

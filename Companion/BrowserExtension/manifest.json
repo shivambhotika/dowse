@@ -3,6 +3,7 @@
   "name": "Dowse Quick Capture",
   "version": "1.1.0",
   "description": "Save web pages, links, and selected text straight into your local Dowse Inbox — zero cloud.",
+  "icons": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" },
   "permissions": ["activeTab", "scripting", "storage", "contextMenus"],
   "host_permissions": ["https://127.0.0.1:7842/*", "https://localhost:7842/*"],
   "background": {
@@ -17,6 +18,7 @@
     }
   },
   "action": {
+    "default_icon": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" },
     "default_title": "Save to Dowse",
     "default_popup": "popup.html"
   }

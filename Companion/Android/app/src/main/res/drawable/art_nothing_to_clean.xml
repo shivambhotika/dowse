@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Made by scripts/make-art.py. Change the script, not this file. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="240dp" android:height="180dp" android:viewportWidth="240" android:viewportHeight="180">
+  <path android:pathData="M88.00,58.00L152.00,58.00L146.00,134.00C145.60,139.00 142.00,142.00 137.00,142.00L103.00,142.00C98.00,142.00 94.40,139.00 94.00,134.00Z" android:fillColor="#FFFFFFFF" android:fillAlpha="1.0"/>
+  <path android:pathData="M88.00,58.00L152.00,58.00L146.00,134.00C145.60,139.00 142.00,142.00 137.00,142.00L103.00,142.00C98.00,142.00 94.40,139.00 94.00,134.00Z" android:strokeWidth="1.5" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeAlpha="1.0" android:strokeColor="#FFCFCFD6"/>
+  <path android:pathData="M86.00,46.00L154.00,46.00C157.31,46.00 160.00,48.69 160.00,52.00L160.00,52.00C160.00,55.31 157.31,58.00 154.00,58.00L86.00,58.00C82.69,58.00 80.00,55.31 80.00,52.00L80.00,52.00C80.00,48.69 82.69,46.00 86.00,46.00Z" android:fillColor="#FFE4E4E9" android:fillAlpha="1.0"/>
+  <path android:pathData="M86.00,46.00L154.00,46.00C157.31,46.00 160.00,48.69 160.00,52.00L160.00,52.00C160.00,55.31 157.31,58.00 154.00,58.00L86.00,58.00C82.69,58.00 80.00,55.31 80.00,52.00L80.00,52.00C80.00,48.69 82.69,46.00 86.00,46.00Z" android:strokeWidth="1.25" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeAlpha="1.0" android:strokeColor="#FFCFCFD6"/>
+  <path android:pathData="M108.00,46.00C108.00,34.00 132.00,34.00 132.00,46.00" android:strokeWidth="4" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeAlpha="1.0" android:strokeColor="#FFCFCFD6"/>
+  <path android:pathData="M108.00,74.00L109.44,124.00" android:strokeWidth="4" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeAlpha="1.0" android:strokeColor="#FFD3D3DA"/>
+  <path android:pathData="M120.00,74.00L120.00,124.00" android:strokeWidth="4" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeAlpha="1.0" android:strokeColor="#FFD3D3DA"/>
+  <path android:pathData="M132.00,74.00L130.56,124.00" android:strokeWidth="4" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeAlpha="1.0" android:strokeColor="#FFD3D3DA"/>
+  <path android:pathData="M0.00,160.00C50.00,164.00 90.00,158.00 128.00,156.00C166.00,154.00 176.00,138.00 190.00,112.00" android:strokeWidth="7" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeAlpha="1.0">
+    <aapt:attr name="android:strokeColor"><gradient android:type="linear" android:startX="0" android:startY="0" android:endX="200" android:endY="0"><item android:offset="0" android:color="#FFE8892A"/><item android:offset="0.55" android:color="#FFF0A93F"/><item android:offset="1" android:color="#FFE5B84B"/></gradient></aapt:attr>
+  </path>
+  <path android:pathData="M191.00,94.00L191.00,94.00C198.73,94.00 205.00,100.27 205.00,108.00L205.00,108.00C205.00,115.73 198.73,122.00 191.00,122.00L191.00,122.00C183.27,122.00 177.00,115.73 177.00,108.00L177.00,108.00C177.00,100.27 183.27,94.00 191.00,94.00Z" android:fillColor="#FFE5B84B" android:fillAlpha="1.0"/>
+  <path android:pathData="M185.12,108.56L189.60,113.04L197.44,103.24" android:strokeWidth="3" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeAlpha="1.0" android:strokeColor="#FF1A1408"/>
+</vector>

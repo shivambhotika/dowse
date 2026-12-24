@@ -45,7 +45,12 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Dowse connects to your Mac over Wi-Fi or Tailscale to search and preview your files locally.</string>
 	<key>UILaunchScreen</key>
-	<dict/>
+	<dict>
+		<key>UIColorName</key>
+		<string>LaunchBackground</string>
+		<key>UIImageName</key>
+		<string>DowseMark</string>
+	</dict>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>

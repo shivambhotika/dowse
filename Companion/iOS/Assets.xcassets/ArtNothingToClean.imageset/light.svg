@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="180" viewBox="0 0 240 180">
+<defs><linearGradient id="ore" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="200" y2="0"><stop offset="0" stop-color="#E8892A"/><stop offset="0.55" stop-color="#F0A93F"/><stop offset="1" stop-color="#E5B84B"/></linearGradient></defs>
+<path d="M88.00,58.00L152.00,58.00L146.00,134.00C145.60,139.00 142.00,142.00 137.00,142.00L103.00,142.00C98.00,142.00 94.40,139.00 94.00,134.00Z" fill="#FFFFFF"/>
+<path d="M88.00,58.00L152.00,58.00L146.00,134.00C145.60,139.00 142.00,142.00 137.00,142.00L103.00,142.00C98.00,142.00 94.40,139.00 94.00,134.00Z" fill="none" stroke="#CFCFD6" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M86.00,46.00L154.00,46.00C157.31,46.00 160.00,48.69 160.00,52.00L160.00,52.00C160.00,55.31 157.31,58.00 154.00,58.00L86.00,58.00C82.69,58.00 80.00,55.31 80.00,52.00L80.00,52.00C80.00,48.69 82.69,46.00 86.00,46.00Z" fill="#E4E4E9"/>
+<path d="M86.00,46.00L154.00,46.00C157.31,46.00 160.00,48.69 160.00,52.00L160.00,52.00C160.00,55.31 157.31,58.00 154.00,58.00L86.00,58.00C82.69,58.00 80.00,55.31 80.00,52.00L80.00,52.00C80.00,48.69 82.69,46.00 86.00,46.00Z" fill="none" stroke="#CFCFD6" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M108.00,46.00C108.00,34.00 132.00,34.00 132.00,46.00" fill="none" stroke="#CFCFD6" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M108.00,74.00L109.44,124.00" fill="none" stroke="#D3D3DA" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M120.00,74.00L120.00,124.00" fill="none" stroke="#D3D3DA" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M132.00,74.00L130.56,124.00" fill="none" stroke="#D3D3DA" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M0.00,160.00C50.00,164.00 90.00,158.00 128.00,156.00C166.00,154.00 176.00,138.00 190.00,112.00" fill="none" stroke="url(#ore)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M191.00,94.00L191.00,94.00C198.73,94.00 205.00,100.27 205.00,108.00L205.00,108.00C205.00,115.73 198.73,122.00 191.00,122.00L191.00,122.00C183.27,122.00 177.00,115.73 177.00,108.00L177.00,108.00C177.00,100.27 183.27,94.00 191.00,94.00Z" fill="#E5B84B"/>
+<path d="M185.12,108.56L189.60,113.04L197.44,103.24" fill="none" stroke="#1A1408" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
