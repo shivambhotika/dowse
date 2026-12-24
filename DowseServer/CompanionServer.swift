@@ -639,10 +639,43 @@ final class CompanionServer: @unchecked Sendable {
                 sendJSON(connection, status: "400 Bad Request", object: ["error": "id is required"])
                 return
             }
-            let members = CollectionStore(database: database).members(of: id).map { m -> [String: Any] in
-                [
+            let rawMembers = CollectionStore(database: database).members(of: id)
+            let ids = rawMembers.map(\.fileID)
+            let categoriesByID: [String: String] = (try? await database.queue.read { db in
+                guard !ids.isEmpty else { return [:] }
+                let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
+                let rows = try Row.fetchAll(db, sql: """
+                    SELECT file_id, category
+                    FROM file_entities
+                    WHERE file_id IN (\(placeholders)) AND entity_type = 'doc_type'
+                    """, arguments: StatementArguments(ids))
+                var map: [String: String] = [:]
+                for row in rows {
+                    if let fid: String = row["file_id"], let cat: String = row["category"], !cat.isEmpty {
+                        map[fid] = cat
+                    }
+                }
+                return map
+            }) ?? [:]
+            let members = rawMembers.map { m -> [String: Any] in
+                let stored = categoriesByID[m.fileID] ?? ""
+                let category: String
+                if !stored.isEmpty && stored != "other" {
+                    category = stored
+                } else if let name = m.fileName, let path = m.path {
+                    category = SemanticConcepts.classify(fileName: name, path: path, ext: m.ext ?? "").rawValue
+                } else {
+                    category = "other"
+                }
+                return [
                     "fileID": m.fileID,
                     "fileName": m.fileName as Any,
+                    "path": m.path as Any,
+                    "ext": (m.ext ?? "") as Any,
+                    "byteSize": m.byteSize,
+                    "modifiedAt": m.modifiedAt,
+                    "isICloudOffloaded": m.isICloudOffloaded,
+                    "category": category,
                     "isAvailable": m.isAvailable
                 ]
             }

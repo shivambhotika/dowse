@@ -7,7 +7,7 @@ Living log of code changes, commits, verification status, and open items.
 
 - **Active worktree:** `~/Developer/local-mac-brain-new-look`
 - **Branch:** `new-look`
-- **Disk free:** ~1.0 GiB after cleaning `/tmp/dowse-*` (~305 MB freed). Still too low for `swift build` in a new scratch cache, Android emulator (needs >2 GB), or a new iOS simulator.
+- **Disk free:** ~140 MiB (`df -h ~` dropped further from 1.0 GiB; something outside this task is consuming space). Still too low for `swift build`, `swift test`, Android emulator, or a new iOS simulator.
 - **Unfinished verification:**
   - Step 2 (Mac `swift build`, `swift test`, live/fixture visual checks) — blocked by disk space.
   - Step 3 (`dowse-server` on port `18942`) — blocked by Step 2.
@@ -19,15 +19,21 @@ Living log of code changes, commits, verification status, and open items.
 
 | Area | Details | Status |
 |---|---|---|
-| Duplicate dirty worktree | `~/Developer/local-mac-brain` (`round-2`, `a0c90fd`) has 26 modified files + 3 untracked items (`QrScannerScreen.kt`, `DowseMobileTests/`, `.ios-build/`), overlapping with `24bdb63` on `new-look`. Left untouched. | Needs user decision |
-| `comingUp` Home cap | iOS (`DowseCompanionClient.swift:517`) shows at most **3** items; Android (`DowseApiClient.kt:324`) shows at most **4** items. | Open (minor) |
-| `/api/collections/items` fields | Server returns `fileID`, `fileName`, `isAvailable` only (no `path`, `ext`, or `category`). iOS `RemoteCollectionItem.path` is always `nil`; Android defaults `category = "other"`. | Open (minor) |
-| `AGENTS.md` stale note | Previously claimed `gh` CLI was not installed; `/opt/homebrew/bin/gh` is installed. | Fixed in this commit |
-| `DowseApiClientTest.kt:79` | Compiler warning: `out.parentFile.mkdirs()` nullable receiver. | Fixed in this commit |
+| Duplicate dirty worktree | `~/Developer/local-mac-brain` (`round-2`, `a0c90fd`) has 26 modified files + 3 untracked items (`QrScannerScreen.kt`, `DowseMobileTests/`, `.ios-build/`), overlapping with `24bdb63` on `new-look`. Left untouched. | Needs user decision (skipped by user) |
+| `comingUp` Home cap | iOS (`DowseCompanionClient.swift:517`) capped at 3 even though `HomeTabView.swift` renders hero + 3 following (4). Aligned to `list.prefix(4)` to match Android (`minOf(4, list.length())`). | Fixed |
+| `/api/collections/items` fields | Server now includes `path`, `ext`, `byteSize`, `modifiedAt`, `isICloudOffloaded`, and `category` (matching `/api/file/meta`). | Fixed |
+| `AGENTS.md` stale note | Previously claimed `gh` CLI was not installed; `/opt/homebrew/bin/gh` is installed. | Fixed in `3ddb101` |
+| `DowseApiClientTest.kt:79` | Compiler warning: `out.parentFile.mkdirs()` nullable receiver. | Fixed in `3ddb101` |
 
 ## Commit History (Most Recent First)
 
 ### Current commit (`new-look`)
+- Aligned iOS `fetchComingUp()` cap to `4` (`DowseCompanionClient.swift:517`) to match `HomeTabView.swift` (hero + 3 following) and Android (`DowseApiClient.kt:324`).
+- Enriched `/api/collections/items` in `DowseServer/CompanionServer.swift` with `path`, `ext`, `byteSize`, `modifiedAt`, `isICloudOffloaded`, and `category` (from `file_entities` `doc_type`, falling back to `SemanticConcepts.classify`).
+- **Detailed audit clean:** zero `fatalError`/`try!`/`as!` added in `a0c90fd..HEAD`; zero emoji in Swift/Kotlin UI files; zero empty catch blocks in Android; zero `TODO`/`FIXME`/`HACK` in diff.
+- **Not compiled yet (disk at 140 MiB free):** `CompanionServer.swift` and `DowseCompanionClient.swift` changes need `swift build` / `xcodebuild` once disk space is freed.
+
+### `3ddb101` — 2026-12-25 (`new-look`)
 - Fixed nullable receiver warning (`out.parentFile?.mkdirs()`) in `Companion/Android/app/src/test/java/com/dowsemac/companion/DowseApiClientTest.kt`.
 - **Verified:** Android `./gradlew --no-daemon testDebugUnitTest` — **BUILD SUCCESSFUL** in 8s, zero Kotlin warnings (`17/17` tests).
 - Updated `AGENTS.md` to reflect `/opt/homebrew/bin/gh` is installed and require updating `Docs/CHANGES_LOG.md` on every code commit.

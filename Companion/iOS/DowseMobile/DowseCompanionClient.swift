@@ -514,7 +514,7 @@ final class DowseCompanionClient: ObservableObject {
         let data = try await performAuthed(path: "/api/proactive")
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let list = obj["comingUp"] as? [[String: Any]] else { return [] }
-        return list.prefix(3).compactMap { row in
+        return list.prefix(4).compactMap { row in
             guard let id = row["id"] as? String,
                   let fid = row["fileID"] as? String,
                   let name = row["fileName"] as? String else { return nil }
