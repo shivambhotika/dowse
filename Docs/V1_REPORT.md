@@ -86,3 +86,19 @@
 | 5 | `GET /api/thumbnail` | Done | Added bearer-authed JPEG ≤320 endpoint cached in `supportDir/thumbnails`; 404 for missing, iCloud offloaded, or Important papers | Compiles cleanly | `DowseServer/CompanionServer.swift` |
 | 6 | Mac `LibraryBrowserView` glass folder UI & refactor | Not done | Pending dedicated SwiftUI refactor | — | `App/MainWindowViews.swift:670` |
 | 7 | Phone thumbnail cache & `GlassFolder` library screens | Not done | Pending iOS/Android screen updates | — | Parts 8–9 |
+
+## Part 4: Search Filters
+
+### Not finished or not checked
+- **Mac & phone filter chip UI (`Type`, `Date`, `Folder` chips, half-height sheets, `ArtNothingFound` empty state):** Pending UI passes in Parts 7–9.
+- **Visual checks against `mac-search`, `iphone-search`, `android-search`:** Not checked yet (Part 11).
+
+### Checklist
+| # | Item | Status | What was done / pressed | What happened | Test / Evidence |
+|---|---|---|---|---|---|
+| 1 | Push type, folder, and date filters into `HybridSearch` SQL before `LIMIT` | Done | Updated `HybridSearch.lexicalSearch` using `UnifiedSearch.sqlKindClause`, `instr(lower(f.current_path), lower(?)) > 0`, and `modified_at` bounds | 1 matching PDF in `Tax 100%_Bob's/` found behind 500 outside `Taxi/` matches | `Part4FilterTests.folderFilterSQLPushdownAndSpecialChars` |
+| 2 | Respect `offset` in `UnifiedSearch.search` fetch window | Done | Replaced `limit * 3` with `max(limit + offset, limit) * 3` in `UnifiedSearch.swift` | Later pages return full results cleanly | `Part4FilterTests.dateBoundsAndPaging` |
+| 3 | First/last second of chosen day & paging test | Done | Added `Part4FilterTests` | `first` and `last` included, `before` and `after` excluded, page 3 returns 5 items | `Part4FilterTests.dateBoundsAndPaging` (0.033s) |
+| 4 | `GET /api/search` `after`, `before`, `folder`, `offset`, `hasMore`, refuse outside watched folders with 400 | Done | Updated `/api/search` in `CompanionServer.swift` | Compiles cleanly across all targets | `DowseServer/CompanionServer.swift` |
+| 5 | `GET /api/filters/folders` | Done | Added endpoint returning custom folders and watched folders with counts | Compiles cleanly | `DowseServer/CompanionServer.swift` |
+| 6 | Mac & phone filter chips / sheets / `ArtNothingFound` | Not done | Pending screen passes in Parts 7–9 | — | Parts 7–9 |

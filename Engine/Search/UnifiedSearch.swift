@@ -149,12 +149,13 @@ public struct UnifiedSearch: Sendable {
         var rawCandidates: [RawCandidate] = []
 
         // Stage 1a: Filename/path search (FTS5 prefix + spelling variants + LIKE fallback).
-        let nameHits = (try? searchEngine.search(parsed: parsed, limit: limit * 3)) ?? []
+        let fetchWindow = max(limit + offset, limit) * 3
+        let nameHits = (try? searchEngine.search(parsed: parsed, limit: fetchWindow)) ?? []
         let extraNameHits: [FileSearchResult]
         if !coreTokens.isEmpty && coreTokens.count < queryTokens.count {
             var coreParsed = parsed
             coreParsed.freeText = coreTokens.joined(separator: " ")
-            extraNameHits = (try? searchEngine.search(parsed: coreParsed, limit: limit * 2)) ?? []
+            extraNameHits = (try? searchEngine.search(parsed: coreParsed, limit: max(limit + offset, limit) * 2)) ?? []
         } else {
             extraNameHits = []
         }

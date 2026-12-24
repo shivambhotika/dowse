@@ -551,12 +551,84 @@ final class CompanionServer: @unchecked Sendable {
                 sendJSON(connection, status: "500 Internal Server Error", object: ["error": error.localizedDescription])
             }
 
+        case ("GET", "/api/filters/folders"):
+            let watched: [(String, String)] = (try? await database.queue.read { db in
+                try Row.fetchAll(db, sql: """
+                    SELECT g.url_path,
+                           (SELECT COUNT(*) FROM files f WHERE f.is_deleted = 0 AND instr(f.current_path, g.url_path || '/') = 1) AS cnt
+                    FROM granted_folders g
+                    WHERE g.is_active = 1
+                    ORDER BY g.url_path ASC
+                    """).map { ($0["url_path"], String(Int64($0["cnt"] as Int64? ?? 0))) }
+            }) ?? []
+            let mine = CollectionStore(database: database).list()
+            var items: [[String: Any]] = []
+            for c in mine {
+                items.append(["id": c.id, "name": c.name, "kind": "mine", "fileCount": c.fileCount])
+            }
+            for (path, cntStr) in watched {
+                items.append(["id": path, "name": (path as NSString).lastPathComponent, "kind": "watched", "path": path, "fileCount": Int(cntStr) ?? 0])
+            }
+            sendJSON(connection, object: ["folders": items])
+
         case ("GET", "/api/search"):
             let q = (queryItems.first(where: { $0.name == "q" })?.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let kindFilter = (queryItems.first(where: { $0.name == "kind" })?.value ?? "all").lowercased()
             let limit = min(max(Int(queryItems.first(where: { $0.name == "limit" })?.value ?? "25") ?? 25, 1), 60)
-            let outcome = (try? await unifiedSearch.search(query: q, kindFilter: kindFilter, limit: limit)) ?? (hits: [], latencyMs: 0)
-            let items: [[String: Any]] = outcome.hits.map { hit in
+            let offset = max(0, Int(queryItems.first(where: { $0.name == "offset" })?.value ?? "0") ?? 0)
+            let after = queryItems.first(where: { $0.name == "after" })?.value.flatMap(Double.init)
+            let before = queryItems.first(where: { $0.name == "before" })?.value.flatMap(Double.init)
+            let folderParam = queryItems.first(where: { $0.name == "folder" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            var parsed = QueryFilterParser.parse(q)
+            if kindFilter != "all" && !kindFilter.isEmpty {
+                parsed.kindFilter = kindFilter
+            }
+            if let after { parsed.modifiedAfter = after }
+            if let before { parsed.modifiedBefore = before }
+
+            var outcomeHits: [UnifiedSearch.Hit] = []
+            var latencyMs: Double = 0
+            var hasMore = false
+
+            if let folderParam, !folderParam.isEmpty {
+                let smartSpace = SmartSpace.builtIns.first(where: { $0.id == folderParam })
+                let customCollection = CollectionStore(database: database).list().first(where: { $0.id == folderParam })
+                if let smartSpace {
+                    let scopeIDs: Set<String>? = smartSpace.id == "on-the-go" ? Set(SmartSpace.importantPaperFileIDs(database: database)) : nil
+                    let effSpace = smartSpace.id == "on-the-go" ? SmartSpace(id: "all", name: smartSpace.name, isBuiltIn: true) : smartSpace
+                    let res = (try? await unifiedSearch.browseLibrary(space: effSpace, query: q, offset: offset, limit: limit, fileIDs: scopeIDs)) ?? ([], false)
+                    outcomeHits = res.0
+                    hasMore = res.1
+                } else if let customCollection {
+                    let ids = Set(CollectionStore(database: database).members(of: customCollection.id).filter(\.isAvailable).map(\.fileID))
+                    let res = (try? await unifiedSearch.browseLibrary(space: SmartSpace.builtIns[0], query: q, offset: offset, limit: limit, fileIDs: ids)) ?? ([], false)
+                    outcomeHits = res.0
+                    hasMore = res.1
+                } else {
+                    // Must be inside a watched folder.
+                    let watchedRoots: [String] = (try? await database.queue.read { db in
+                        try String.fetchAll(db, sql: "SELECT url_path FROM granted_folders WHERE is_active = 1")
+                    }) ?? []
+                    let normalized = (folderParam as NSString).standardizingPath
+                    guard watchedRoots.contains(where: { normalized == $0 || normalized.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }) else {
+                        sendJSON(connection, status: "400 Bad Request", object: ["error": "Folder is outside watched folders"])
+                        return
+                    }
+                    parsed.folderFilter = normalized.hasSuffix("/") ? normalized : normalized + "/"
+                    let res = (try? await unifiedSearch.search(parsed: parsed, limit: limit + 1, offset: offset)) ?? (hits: [], latencyMs: 0)
+                    hasMore = res.hits.count > limit
+                    outcomeHits = Array(res.hits.prefix(limit))
+                    latencyMs = res.latencyMs
+                }
+            } else {
+                let res = (try? await unifiedSearch.search(parsed: parsed, limit: limit + 1, offset: offset)) ?? (hits: [], latencyMs: 0)
+                hasMore = res.hits.count > limit
+                outcomeHits = Array(res.hits.prefix(limit))
+                latencyMs = res.latencyMs
+            }
+
+            let items: [[String: Any]] = outcomeHits.map { hit in
                 [
                     "fileID": hit.fileID,
                     "chunkID": hit.chunkID,
@@ -575,7 +647,7 @@ final class CompanionServer: @unchecked Sendable {
                     "matchedConcepts": hit.matchedConcepts
                 ]
             }
-            sendJSON(connection, object: ["query": q, "latencyMs": outcome.latencyMs, "results": items])
+            sendJSON(connection, object: ["query": q, "latencyMs": latencyMs, "hasMore": hasMore, "results": items])
 
         case ("GET", "/api/recent"):
             struct RecentRow: Sendable {

@@ -84,7 +84,7 @@ public struct HybridSearch: Sendable {
         let query = parsed.freeText
         var timings = Timings()
         let lexicalStart = Date()
-        let lexical = try lexicalSearch(query: query, limit: limit * 2)
+        let lexical = try lexicalSearch(query: query, limit: limit * 2, filters: parsed)
         timings.lexicalMs = Date().timeIntervalSince(lexicalStart) * 1000
 
         let vectorStart = Date()
@@ -105,23 +105,39 @@ public struct HybridSearch: Sendable {
         var fileID: String
     }
 
-    /// FTS over chunk text. Prefix-escaped terms, same quoting discipline as the
-    /// file-name engine.
-    private func lexicalSearch(query: String, limit: Int) throws -> [(chunkID: String, rank: Int)] {
+    /// FTS over chunk text with type, folder, and date filters pushed into SQL before LIMIT
+    /// so narrow filters never lose matching files behind unrelated higher-ranked hits.
+    private func lexicalSearch(query: String, limit: Int, filters: ParsedQuery) throws -> [(chunkID: String, rank: Int)] {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else {
             return []
         }
         let terms = trimmed.lowercased().split(separator: " ").map(String.init)
-        // AND-then-OR cascade: documents matching every term are strictly better
-        // answers than partial matches, but BM25 alone can't see it — its length
-        // normalization lets a 5-token chunk matching 3 terms beat a 40-token chunk
-        // matching all 4 (probed directly). So the AND leg ranks first, the OR leg
-        // backfills — exactly what natural questions need, since their phrasing tokens
-        // ("what does the") appear in no document at all.
         let quoted = terms.map { "\"\($0.replacingOccurrences(of: "\"", with: ""))*\"" }
         let andQuery = quoted.joined(separator: " AND ")
         let orQuery = quoted.joined(separator: " OR ")
+
+        var filterClauses: [String] = ["f.is_deleted = 0"]
+        var filterArgs: StatementArguments = []
+        if let kind = filters.kindFilter, !kind.isEmpty, kind.lowercased() != "all",
+           let clause = UnifiedSearch.sqlKindClause(for: kind, fileExtensionColumn: "f.file_extension", fileNameColumn: "f.file_name") {
+            filterClauses.append(clause.sql)
+            filterArgs += clause.args
+        }
+        if let folder = filters.folderFilter, !folder.isEmpty {
+            filterClauses.append("instr(lower(f.current_path), lower(?)) > 0")
+            filterArgs += [folder]
+        }
+        if let after = filters.modifiedAfter {
+            filterClauses.append("f.modified_at >= ?")
+            filterArgs += [after]
+        }
+        if let before = filters.modifiedBefore {
+            filterClauses.append("f.modified_at < ?")
+            filterArgs += [before]
+        }
+        let whereSQL = filterClauses.joined(separator: " AND ")
+
         return try database.queue.read { db in
             var seen = Set<String>()
             var hits: [(chunkID: String, rank: Int)] = []
@@ -129,16 +145,19 @@ public struct HybridSearch: Sendable {
                 guard hits.count < limit else {
                     break
                 }
+                var args: StatementArguments = [matchQuery]
+                args += filterArgs
+                args += [limit * 2]
                 let rows = try Row.fetchAll(db, sql: """
                     SELECT c.id AS chunk_id, c.file_id
                     FROM chunks_fts
                     JOIN chunks c ON c.pk = chunks_fts.rowid
                     JOIN files f ON f.id = c.file_id
                     WHERE chunks_fts MATCH ?
-                    AND f.is_deleted = 0
+                    AND \(whereSQL)
                     ORDER BY rank
                     LIMIT ?
-                    """, arguments: [matchQuery, limit * 2])
+                    """, arguments: args)
                 for row in rows {
                     let chunkID: String = row["chunk_id"]
                     if seen.insert(chunkID).inserted {
