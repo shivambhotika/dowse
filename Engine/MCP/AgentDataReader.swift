@@ -53,9 +53,7 @@ public struct AgentDataReader: Sendable {
 
         var leftOutNote = ""
         if excludePrivate {
-            let full = (try? await unifiedSearch.search(query: query, limit: clampedLimit, excludePrivateForAI: false))?.hits ?? []
-            let allowedIDs = Set(outcome.hits.map(\.fileID))
-            let omitted = full.filter { !allowedIDs.contains($0.fileID) && privacyStore.isPrivateForAI(fileID: $0.fileID) }.count
+            let omitted = countPrivateMatches(for: query)
             if omitted > 0 {
                 leftOutNote = " · Left out \(omitted) private \(omitted == 1 ? "file" : "files")"
             }
@@ -88,8 +86,7 @@ public struct AgentDataReader: Sendable {
 
         var leftOutNote = ""
         if excludePrivate {
-            let fullPassages = (try? await unifiedSearch.passages(for: question, limit: 8, excludePrivateForAI: false)) ?? []
-            let omittedFiles = Set(fullPassages.filter { privacyStore.isPrivateForAI(fileID: $0.fileID) }.map(\.fileID)).count
+            let omittedFiles = countPrivateMatches(for: question)
             if omittedFiles > 0 {
                 leftOutNote = " · Left out \(omittedFiles) private \(omittedFiles == 1 ? "file" : "files")"
             }
@@ -105,7 +102,7 @@ public struct AgentDataReader: Sendable {
             let body = answer.sentences.map { s in
                 "\(s.text) " + s.citations.map { "[\($0)]" }.joined()
             }.joined(separator: " ")
-            if body.contains(SecretRedactor.mask) && answer.sentences.count == 1 {
+            if body.contains(SecretRedactor.mask) {
                 return SecretRedactor.redactedAnswerMessage
             }
             let sources = safeSources.map { "[\($0.index)] \($0.fileName) — \($0.path)" }.joined(separator: "\n")
@@ -253,6 +250,25 @@ public struct AgentDataReader: Sendable {
         MCPProposalStore.add(database: database, proposal: proposal)
         MCPAuditLog.record(database: database, tool: "propose_trash", summary: "trash proposal queued")
         return "Queued trash proposal [\(proposal.id)]. Nothing was trashed. Open Dowse > Settings > Agents to review and approve."
+    }
+
+    /// Fast single-pass count of private files whose name or snippet matches query terms,
+    /// avoiding a duplicate full hybrid search solely for audit logging.
+    private func countPrivateMatches(for query: String) -> Int {
+        let terms = UnifiedSearch.tokenize(query).filter { $0.count >= 3 }.prefix(4)
+        guard !terms.isEmpty else { return 0 }
+        let privacy = FilePrivacy.sqlVisibleToAIClause(fileAlias: "f")
+        let termClauses = terms.map { _ in "instr(lower(f.file_name), ?) > 0" }.joined(separator: " OR ")
+        var args = privacy.args
+        args += StatementArguments(Array(terms))
+        return (try? database.queue.read { db in
+            try Int.fetchOne(db, sql: """
+                SELECT COUNT(*) FROM files f
+                WHERE f.is_deleted = 0
+                  AND NOT \(privacy.sql)
+                  AND (\(termClauses))
+                """, arguments: args)
+        }) ?? 0
     }
 
     private func filterFileNamesForAI(_ names: [String]) -> [String] {

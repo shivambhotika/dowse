@@ -218,3 +218,23 @@
 
 ### Steps only the user can do
 - None required for Step 1.
+
+---
+
+## Follow-up Cleanup, Bug Fixes & Verification (`v1`)
+
+- **Old build caches cleared:** Removed `~/Library/Developer/Xcode/DerivedData`, `~/.cache/dowse-build`, `~/.cache/dowse-ios-sim`, `~/.cache/dowse-ios-derived`, and `~/.cache/dowse-ios-build` — free space rose from **6.1 GiB → 10 GiB** (`~/.cache/dowse-newlook` kept intact).
+- **`AgentDataReader` double-query fix:** Replaced the second full `unifiedSearch.search` / `passages` call used for `"Left out N private files"` audit logging with a lightweight single SQL `countPrivateMatches(for:)` query. Also changed `AgentDataReader.ask` to return `SecretRedactor.redactedAnswerMessage` whenever *any* sentence in the answer contains `••••` (not only single-sentence answers).
+- **Mac `SearchPageView`:** Added `ArtNothingFound` (200 pt) + **"Search Without Filters"** button on empty filtered results, and `"Did you mean …?"` for close filenames. Redacted Ask answers (`••••`) now display `SecretRedactor.redactedAnswerMessage` with **Open File** and hide **Copy Answer**.
+- **Mac `DownloadsView`:** Moved `"Make this a rule?"` **below** the list (Prompt 5 §7.5), added `ArtAllSorted` empty state, and added **`Hide from AI Tools`** (with checkmark) to the context menu.
+- **Mac `ComingUpView`:** Added `ArtNothingDue` empty state (with SF Symbol fallback).
+- **Refactored `LibraryBrowserView`:** Extracted `LibraryBrowserView` + `LibraryCardView` out of `App/MainWindowViews.swift` (`2,139` → `1,194` lines) into `App/LibraryBrowserView.swift` (`954` lines).
+- **Android Release APK (R8 + resource shrinking):** Built `assembleRelease` cleanly (`BUILD SUCCESSFUL in 1m 30s`, `lintVitalRelease` passed).
+  - Debug APK: **21 MB**
+  - Release APK (`app-release-unsigned.apk`): **`2.0 MB`** (90% smaller — R8 strips unused `material-icons-extended` classes automatically).
+- **Mac full suite (`swift test --scratch-path ~/.cache/dowse-newlook`):** **`237 tests in 41 suites passed after 24.726 seconds`** (`hybrid-search-latency p50=24.81ms p95=26.78ms n=50`, `Eval harness` 93.5% search / 94.3% cite / 0 uncited / 100% abstain / 93.3% do).
+- **Still open (requiring live simulator/emulator/Mac interactive sessions or dedicated feature passes):**
+  - Full interactive click-through + side-by-side screenshots vs `Docs/design/v1/screens/` (Mac, iPhone, Android).
+  - Full `GlassFolder` grid swap in `LibraryBrowserView.swift`, Mac filter chips bar, Command Bar two-piece glass capsule, and `SmartRenameSuggester` sheet UI.
+  - Phone-side thumbnail client cache (32 MB RAM / 100 MB disk), sideways filter chip sheets, iOS `DowseShare` extension + App Group + shared Keychain migration, and Android `ShareActivity` + WorkManager.
+  - Signing/notarization/Play key (`Docs/RELEASE_STEPS.md`).

@@ -27,7 +27,15 @@ Living log of code changes, commits, verification results, and open items.
 
 ## Commit History on `v1` (Most Recent First)
 
-### Current commit (`v1`) — Prompt 6 Step 1: Private files stay private
+### Current commit (`v1`) — Cleanup, bug sweep, Library split, R8 release APK check
+- Cleared ~`3.9 GB` of stale build caches (`DerivedData`, `~/.cache/dowse-build`, `~/.cache/dowse-ios-*`) → **10 GiB free**.
+- Optimized `AgentDataReader.search` and `ask` to use lightweight SQL `countPrivateMatches(for:)` instead of running duplicate hybrid/passage searches; redacted multi-sentence answers containing `••••`.
+- Extracted `LibraryBrowserView` + `LibraryCardView` into `App/LibraryBrowserView.swift` (`954` lines), shrinking `App/MainWindowViews.swift` from `2,139` to `1,194` lines.
+- Wired `ArtNothingFound` + `"Search Without Filters"` + redacted `••••` Open File card in `App/SearchPageView.swift`; moved `"Make this a rule?"` below list + added `ArtAllSorted` & `Hide from AI Tools` in `App/DownloadsView.swift`; added `ArtNothingDue` in `App/ComingUpView.swift`.
+- Verified Android `assembleRelease` with R8 + resource shrinking: **`2.0 MB`** (`app-release-unsigned.apk`, down from **`21 MB`** debug).
+- **Verified:** Mac `swift test` — **`237 tests in 41 suites passed in 24.726s`** (`hybrid-search-latency p50=24.81ms p95=26.78ms`).
+
+### `f45b18b` — 2026-12-25 (`v1`) — Prompt 6 Step 1: Private files stay private
 - Added `schema-v15-file-privacy`, `Engine/Search/SecretRedactor.swift`, `Engine/Search/FilePrivacy.swift`, and `Engine/MCP/AgentDataReader.swift`.
 - Wired `SecretRedactor` into `ExtractionPipeline` before chunking; added `excludePrivateForAI` SQL filtering before `LIMIT` in `SearchEngine`, `HybridSearch`, `SemanticConcepts.findFileIDs`, and `UnifiedSearch`.
 - Rewrote `DowseMCP/main.swift` to route exclusively through `AgentDataReader` (zero `GRDB`, SQL, or direct `UnifiedSearch`).

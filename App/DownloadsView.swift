@@ -163,7 +163,6 @@ struct DownloadsView: View {
             messages
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if let rule = triage.suggestedRule { ruleSuggestion(rule) }
                     if triage.suggestions.isEmpty {
                         emptyState
                     } else {
@@ -173,6 +172,9 @@ struct DownloadsView: View {
                                 Divider().overlay(DesignSystem.hairline)
                             }
                         }
+                    }
+                    if let rule = triage.suggestedRule {
+                        ruleSuggestion(rule).padding(.top, 16)
                     }
                     if !triage.skippedIDs.isEmpty {
                         Button("Show \(DesignSystem.countString(triage.skippedIDs.count, singular: "skipped file"))", action: triage.showSkipped)
@@ -256,6 +258,15 @@ struct DownloadsView: View {
             Button("Open") { NSWorkspace.shared.open(URL(fileURLWithPath: item.currentPath)) }
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.currentPath)]) }
             Button("Add to Shelf") { state.addToShelf(fileID: item.fileID) }
+            Button {
+                state.toggleHideFromAI(fileID: item.fileID)
+            } label: {
+                if state.isHiddenFromAI(fileID: item.fileID) {
+                    Label("Hide from AI Tools", systemImage: "checkmark")
+                } else {
+                    Text("Hide from AI Tools")
+                }
+            }
             Divider()
             Button("Protect This Folder") { state.protectFolder(forFilePath: item.currentPath); triage.load() }
         }
@@ -284,12 +295,16 @@ struct DownloadsView: View {
     @ViewBuilder private var emptyState: some View {
         if triage.isLoaded {
             VStack(spacing: 8) {
-                Image(systemName: "tray").font(.system(size: 26)).foregroundStyle(.tertiary).accessibilityHidden(true)
+                if let art = NSImage(named: "ArtAllSorted") {
+                    Image(nsImage: art).resizable().scaledToFit().frame(width: 200).accessibilityHidden(true)
+                } else {
+                    Image(systemName: "tray").font(.system(size: 26)).foregroundStyle(.tertiary).accessibilityHidden(true)
+                }
                 Text("Nothing to sort").font(.system(size: 15, weight: .semibold))
                 Text("You can also drop files or folders here to add them to Dowse. They stay where they are.")
                     .font(DesignSystem.bodyFont).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 340)
             }
-            .frame(maxWidth: .infinity).padding(.top, 110)
+            .frame(maxWidth: .infinity).padding(.top, 90)
         }
     }
 

@@ -199,7 +199,11 @@ struct ComingUpView: View {
 
     private var emptyState: some View {
         VStack(spacing: 8) {
-            Image(systemName: "calendar").font(.system(size: 26)).foregroundStyle(.tertiary).accessibilityHidden(true)
+            if let art = NSImage(named: "ArtNothingDue") {
+                Image(nsImage: art).resizable().scaledToFit().frame(width: 200).accessibilityHidden(true)
+            } else {
+                Image(systemName: "calendar").font(.system(size: 26)).foregroundStyle(.tertiary).accessibilityHidden(true)
+            }
             Text("No dates yet").font(.system(size: 15, weight: .semibold))
             Text("When a file says something expires, ends or must be paid, Dowse shows the date here with the sentence it found.")
                 .font(DesignSystem.bodyFont).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 340)

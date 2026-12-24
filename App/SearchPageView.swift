@@ -384,10 +384,25 @@ struct SearchPageView: View {
                 Text("Your files are safe. Try the search again.").foregroundStyle(.secondary)
                 Button("Try Again") { model.retry() }.buttonStyle(DesignSystem.QuietButtonStyle())
             } else if !model.isSearching {
+                if let art = NSImage(named: "ArtNothingFound") {
+                    Image(nsImage: art)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 200)
+                        .padding(.bottom, 6)
+                        .accessibilityHidden(true)
+                }
                 Text("No file matches “\(model.question)”").font(.system(size: 18, weight: .semibold))
                 Text(model.tokens.isEmpty ? "Try fewer words, or a word from inside the file." : "Try removing a filter above.").foregroundStyle(.secondary)
+                if !model.tokens.isEmpty {
+                    Button("Search Without Filters") {
+                        model.query = QueryFilterParser.parse(model.query).freeText
+                    }
+                    .buttonStyle(DesignSystem.OreButtonStyle())
+                    .padding(.top, 4)
+                }
                 ForEach(model.closeNames, id: \.self) { name in
-                    Button("Search for \(name)") { model.query = (name as NSString).deletingPathExtension }.buttonStyle(DesignSystem.QuietButtonStyle())
+                    Button("Did you mean \(name)?") { model.query = (name as NSString).deletingPathExtension }.buttonStyle(DesignSystem.QuietButtonStyle())
                 }
             }
         }
@@ -434,14 +449,21 @@ private struct AnswerPane: View {
     }
 
     private func answerColumn(_ answer: AskResponse.Answer, shown: AskResponse.Source?) -> some View {
-        ScrollView {
+        let isRedacted = answer.sentences.contains { $0.text.contains(SecretRedactor.mask) }
+        return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(answer.sentences.enumerated()), id: \.offset) { index, sentence in
-                        Text(sentence.text)
-                            .font(index == 0 && sentence.text.count < 90 ? DesignSystem.answerFont : .system(size: 16))
+                    if isRedacted {
+                        Text(SecretRedactor.redactedAnswerMessage)
+                            .font(DesignSystem.answerFont)
                             .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
+                    } else {
+                        ForEach(Array(answer.sentences.enumerated()), id: \.offset) { index, sentence in
+                            Text(sentence.text)
+                                .font(index == 0 && sentence.text.count < 90 ? DesignSystem.answerFont : .system(size: 16))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
                     }
                 }
                 if !answer.conflicts.isEmpty {
@@ -475,11 +497,13 @@ private struct AnswerPane: View {
                 }
                 HStack(spacing: 8) {
                     if let shown { Button("Open File") { open(shown) }.buttonStyle(DesignSystem.OreButtonStyle()) }
-                    Button("Copy Answer") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(answer.sentences.map(\.text).joined(separator: " "), forType: .string)
-                        model.state.showToast("Answer copied.")
-                    }.buttonStyle(DesignSystem.QuietButtonStyle())
+                    if !isRedacted {
+                        Button("Copy Answer") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(answer.sentences.map(\.text).joined(separator: " "), forType: .string)
+                            model.state.showToast("Answer copied.")
+                        }.buttonStyle(DesignSystem.QuietButtonStyle())
+                    }
                     Button("Show Files") { model.leaveAnswer() }.buttonStyle(DesignSystem.QuietButtonStyle())
                 }
                 .padding(.top, 18)
