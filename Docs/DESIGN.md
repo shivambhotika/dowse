@@ -174,3 +174,57 @@ See [the companion README](../Companion/README.md) for the sample flow and devic
 - **Craft and Dropbox** informed readable file groups and visible type-filter state. Dowse applies the short list of filters directly to results. [Craft Search](https://refero.design/screens/60b4b8a7-757f-43a1-b81e-215da4c9628d), [Dropbox filter flow](https://refero.design/flows/2465)
 - **WhatsApp** informed the dedicated QR scanner entry and a clear exit to pairing. [QR scanner flow](https://refero.design/flows/12607)
 - **Shopify's file review** informed the itemized review before the final file action. Dowse keeps Trash and ledger recovery visible. [File review flow](https://refero.design/flows/5406)
+
+
+---
+
+## 8. Dowse v1 Design System (Branch `v1`)
+
+Reference screens live in `Docs/design/v1/screens/` (`dark-` and `light-` WebP pairs) and `Docs/design/v1/pictures.png`. Ready-made source implementations are shared directly across targets:
+
+- **Mac & iOS:** `DesignSystem/Shared/{DowseGlass.swift, DowseMotion.swift, GlassFolder.swift}` (wired into both `Package.swift` and `Companion/iOS/project.yml`).
+- **Android:** `Companion/Android/app/src/main/java/com/dowsemac/companion/{DowseMotion.kt, GlassFolder.kt}`.
+
+### 8.1 Liquid Glass (`DowseGlass.swift`)
+- Use real glass only for **controls and panels** (sidebars, toolbars, tab bar, search field, sheets, popovers, menus, floating capsules). Prefer system containers (`NavigationSplitView`, `.toolbar`, `TabView`, `.sheet`, `.searchable`) before custom chrome.
+- Never apply glass to lists, rows, answers, dates, file previews, or folder fronts. Never nest glass inside glass.
+- Custom controls use `.dowseGlass(in:interactive:)`; adjacent glass elements share one `DowseGlassGroup(spacing:)`.
+- Accessibility fallbacks built into `DowseGlassBackground`:
+  - **macOS 26 / iOS 26:** `.glassEffect(.regular[.interactive()], in: shape)`
+  - **Older OS:** `.regularMaterial` with subtle hairline border
+  - **Reduce Transparency:** solid panel (`#18181B` dark / `#FFFFFF` light)
+  - **Increase Contrast:** explicit **1 pt** border across solid, glass, and material modes
+
+### 8.2 Colors, Geometry & Typography
+- **Page canvas:** `#0B0B0D` (dark), `#F5F5F7` (light).
+- **Raised card:** `#1B1B1F` (dark), `#FFFFFF` (light).
+- **Gold (strictly proof, primary action, or current location):** fill `#E5B84B` with `#1A1408` ink (`PrimaryGoldButtonStyle` capsule); light-mode gold text `#9A5B0B`.
+- **Radii:** file row `14`, card `20`, folder tile `24`, buttons & chips `Capsule`.
+- **Page margins:** `28 pt` on Mac, `20 pt` on phones.
+- **Minimum touch targets:** `44 pt` (iPhone), `48 dp` (Android), `28 pt` (Mac).
+
+### 8.3 Motion Tokens (`DowseMotion.swift` / `DowseMotion.kt`)
+No screen defines ad-hoc durations:
+
+| Name | Curve | Use |
+|---|---|---|
+| `press` | spring(0.18, bounce 0) | Scale to `0.97` while held |
+| `quick` | spring(0.22, bounce 0) | Hover, selection, chips, ticks |
+| `lift` | spring(0.30, bounce 0.20) | Papers rising out of a folder (only visible bounce) |
+| `move` | spring(0.32, bounce 0.08) | Rows and panels arriving, closing up, or resizing |
+| `open` | spring(0.40, bounce 0.06) | Folder opening into its page and returning |
+| `leave` | easeIn(0.14) | Anything leaving (faster than arrival) |
+| `calm` | easeInOut(0.16) | Reduce Motion fallback (fade only, zero travel) |
+
+- First-appearance stagger uses `DowseMotion.step(index)` (capped at index 8 × `0.03s`). Search results never animate reordering while typing.
+
+### 8.4 Glass Folders (`GlassFolder.swift` / `GlassFolder.kt`)
+Order: **Important papers** (`on-the-go`, blue, `shield`, **always blank pages for privacy**), **Receipts** (orange, `receipt`), user-created folders (persisted `color` & `icon` via `schema-v13-folder-appearance`), **Screenshots** (purple), **PDFs** (red), **Last 7 days** (green), **Code** (gray).
+- Gold due pill appears only for items due within 30 days (never on `Last 7 days` or `PDFs`).
+- Hover/selection/drop raises up to 3 papers by `12 pt` using `lift`; blurred front panel stays static (`drawingGroup()`) so hover never re-blurs.
+
+### 8.5 Touch Feedback & Artwork
+- **iOS haptics:** Use SwiftUI `.sensoryFeedback(...)` (selection, light impact, success, error). `MobileTheme.hapticLight()` has been removed.
+- **Artwork catalogs:** Dark/light SVG sets in `Xcode/Assets.xcassets/Art*.imageset` and `Companion/iOS/Assets.xcassets/Art*.imageset`; Android vector drawables in `res/drawable/art_*.xml` and `res/drawable-night/art_*.xml`:
+  `ArtAllSorted`, `ArtAsk`, `ArtConnectPhone`, `ArtEmptyFolder`, `ArtHistory`, `ArtMacAsleep`, `ArtNothingDue`, `ArtNothingFound`, `ArtNothingToClean`, `ArtShareSent`, `ArtVaultEmpty`, `ArtVaultLocked`, `ArtWelcome`.
+- **Mac bundling:** `scripts/release-notarize.sh` compiles `Xcode/Assets.xcassets` with `xcrun actool` into `Dowse.app/Contents/Resources/Assets.car`, copies `MenuBarGlyph` PNGs, builds `AppIcon.icns`, and includes `Docs/brand/installer-background.png`.

@@ -1,55 +1,75 @@
 # Dowse Changes & Commit Log
 
-Living log of code changes, commits, verification status, and open items.
+Living log of code changes, commits, verification results, and open items.
 **Rule:** Update this file every time code is written and committed (see [AGENTS.md](../AGENTS.md)).
 
 ## Current Repo State (2026-12-25)
 
 - **Active worktree:** `~/Developer/local-mac-brain-new-look`
-- **Branch:** `v1` (branched from `new-look` at `1b3ab44`, cherry-picked `app-icons` `49af027` → `4df2a8e`)
-- **Progress:** See [Docs/V1_REPORT.md](V1_REPORT.md) for the full part-by-part checklist, test numbers, and remaining items.
-- **Release steps for user:** See [Docs/RELEASE_STEPS.md](RELEASE_STEPS.md).
+- **Branch:** `v1` (branched from `new-look` `1b3ab44`, cherry-picked `app-icons` `49af027` → `4df2a8e`)
+- **Progress matrix:** See [Docs/V1_REPORT.md](V1_REPORT.md).
+- **Release steps (user-only):** See [Docs/RELEASE_STEPS.md](RELEASE_STEPS.md).
+- **Free disk space:** ~3.9 GiB (`df -h ~`).
 
-## Known Conflicts & Misalignments
+## Known Conflicts & Remaining Work
 
 | Area | Details | Status |
 |---|---|---|
-| Duplicate dirty worktree | `~/Developer/local-mac-brain` (`round-2`, `a0c90fd`) has 26 modified files + 3 untracked items (`QrScannerScreen.kt`, `DowseMobileTests/`, `.ios-build/`), overlapping with `24bdb63` on `new-look`. Left untouched. | Needs user decision (skipped by user) |
-| `comingUp` Home cap | iOS (`DowseCompanionClient.swift:517`) capped at 3 even though `HomeTabView.swift` renders hero + 3 following (4). Aligned to `list.prefix(4)` to match Android (`minOf(4, list.length())`). | Fixed |
-| `/api/collections/items` fields | Server now includes `path`, `ext`, `byteSize`, `modifiedAt`, `isICloudOffloaded`, and `category` (matching `/api/file/meta`). | Fixed |
-| `AGENTS.md` stale note | Previously claimed `gh` CLI was not installed; `/opt/homebrew/bin/gh` is installed. | Fixed in `3ddb101` |
-| `DowseApiClientTest.kt:79` | Compiler warning: `out.parentFile.mkdirs()` nullable receiver. | Fixed in `3ddb101` |
+| Duplicate dirty worktree | `~/Developer/local-mac-brain` (`round-2`, `a0c90fd`) has 26 modified files + 3 untracked items overlapping with `24bdb63`. Left untouched. | Needs user decision |
+| Mac UI rewrites (Parts 3, 4, 6, 7) | `LibraryBrowserView` split + `GlassFolder` tiles, filter chips (`Type`/`Date`/`Folder`), Command Bar two-piece glass capsule, Downloads "Better name" sheet, Home "From your phone" live card | Not done |
+| Phone extensions & UI (Parts 5, 8, 9) | iOS `DowseShare` + App Group + background `URLSession`, Android `ShareActivity` + WorkManager, phone thumbnail cache (32 MB RAM / 100 MB disk), filter sheets, Android `material-icons-extended` vector swap | Not done |
+| Interactive visual & device checks (Parts 11–12) | Live walkthroughs & screenshots vs `Docs/design/v1/screens/`, 20k-file idle-CPU/table-size report, unsigned DMG smoke test, store screenshots, VoiceOver/TalkBack audit | Not checked |
+| `comingUp` Home cap | Aligned to `4` (hero + 3 following) on both iOS (`DowseCompanionClient.swift:517`) and Android (`DowseApiClient.kt:324`) | Fixed (`1b3ab44`) |
+| `/api/collections/items` fields | Enriched with `path`, `ext`, `byteSize`, `modifiedAt`, `isICloudOffloaded`, `category` | Fixed (`1b3ab44`) |
+| `ReceivedItemStore` audit findings | Caught `Data(contentsOf:)` and `.removeItem(` in `Engine/Search/ReceivedItemStore.swift`; moved `uploads.json` read/delete into `CompanionServer.swift` | Fixed (`23bc315`) |
+| `AGENTS.md` stale `gh` note | Updated to reflect `/opt/homebrew/bin/gh` is installed | Fixed (`3ddb101`) |
+| `DowseApiClientTest.kt:79` | Fixed nullable receiver warning (`out.parentFile?.mkdirs()`) | Fixed (`3ddb101`) |
 
-## Commit History (Most Recent First)
+## Commit History on `v1` (Most Recent First)
 
-### Current commit (`new-look`)
-- Aligned iOS `fetchComingUp()` cap to `4` (`DowseCompanionClient.swift:517`) to match `HomeTabView.swift` (hero + 3 following) and Android (`DowseApiClient.kt:324`).
-- Enriched `/api/collections/items` in `DowseServer/CompanionServer.swift` with `path`, `ext`, `byteSize`, `modifiedAt`, `isICloudOffloaded`, and `category` (from `file_entities` `doc_type`, falling back to `SemanticConcepts.classify`).
-- **Detailed audit clean:** zero `fatalError`/`try!`/`as!` added in `a0c90fd..HEAD`; zero emoji in Swift/Kotlin UI files; zero empty catch blocks in Android; zero `TODO`/`FIXME`/`HACK` in diff.
-- **Not compiled yet (disk at 140 MiB free):** `CompanionServer.swift` and `DowseCompanionClient.swift` changes need `swift build` / `xcodebuild` once disk space is freed.
+### Current commit (`v1`) — Documentation deep-update
+- Rewrote/expanded `AGENTS.md`, `README.md`, `Companion/README.md`, `Docs/DESIGN.md` (Section 8: v1 Design System), and `Docs/CHANGES_LOG.md` to accurately reflect `v1` architecture, migrations `schema-v1`..`schema-v14`, all REST endpoints, exact test counts, and honest remaining gaps.
 
-### `3ddb101` — 2026-12-25 (`new-look`)
-- Fixed nullable receiver warning (`out.parentFile?.mkdirs()`) in `Companion/Android/app/src/test/java/com/dowsemac/companion/DowseApiClientTest.kt`.
-- **Verified:** Android `./gradlew --no-daemon testDebugUnitTest` — **BUILD SUCCESSFUL** in 8s, zero Kotlin warnings (`17/17` tests).
-- Updated `AGENTS.md` to reflect `/opt/homebrew/bin/gh` is installed and require updating `Docs/CHANGES_LOG.md` on every code commit.
-- Created `Docs/CHANGES_LOG.md`.
-- Removed stale `/tmp/dowse-*` temp files and logs (~305 MB freed).
+### `23bc315` — 2026-12-25 (`v1`)
+- **Part 10:** Added `AskEngine.stripLeadingTitle(from:fileName:)` (handles `# ` markdown line, ` — `, and `: `) + `Part10KnownFixesTests`.
+- **Audit fix:** Removed `Data(contentsOf:)` and `.removeItem(` from `Engine/Search/ReceivedItemStore.swift` (changed to `migrateLegacyUploads(_ entries: [String: String])` called from `CompanionServer.swift`).
+- **Part 12:** Updated `scripts/release-notarize.sh` to run `xcrun actool` → `Assets.car` and copy `Docs/brand/installer-background.png`; added `Docs/RELEASE_STEPS.md`.
+- **Package.swift:** Excluded `RELEASE_STEPS.md` from `Docs` target.
+- **Verified:** Mac `swift test` (232 tests in 40 suites; audits passed; isolated `hybrid-search-latency p50=20.51ms p95=21.96ms`, `Registering 10000 files stays fast` passed in `2.205s`); iOS `xcodegen` + `xcodebuild` `BUILD SUCCEEDED`; Android `testDebugUnitTest` `BUILD SUCCESSFUL in 12s` (`17/17` tests).
 
-### `d594b7d` — 2026-12-25 (`new-look`)
-- Added Swift test `documentRadarDeduplicatesMultipleMonths` in `Tests/EngineTests/StepAReviewTests.swift`.
-- Extracted `internal fun parseFileRows(...)` in `Companion/Android/app/src/main/java/com/dowsemac/companion/DowseApiClient.kt` and added `duplicateFileIDsCollapseToOneRow` in `Companion/Android/app/src/test/java/com/dowsemac/companion/VaultAndHomeTest.kt`.
-- **Verified:** Android `./gradlew --no-daemon testDebugUnitTest assembleDebug` — **BUILD SUCCESSFUL**, `17/17` unit tests passed (`DowseApiClientTest`: 9, `VaultAndHomeTest`: 8).
-- **Not yet run:** Swift test `documentRadarDeduplicatesMultipleMonths` (blocked by disk space).
+### `475e4e7` — 2026-12-25 (`v1`)
+- **Part 10.3:** Removed unused legacy iOS demo files `Companion/iOS/DowseCompanion.swift` and `Companion/iOS/CompanionTools.swift` (`-1030` lines).
 
-### `24bdb63` — 2026-12-24 (`new-look`)
-- Saved all new-look Mac, iPhone, and Android screens (`53` files, `+5166 / -1744`).
-- Includes `PROACTIVE` `documentRadar` `GROUP BY f.id` fix, Android `distinctBy { it.fileID }`, iOS `fetchEssentials()` dedupe, and Android bottom bar `tonalElevation = 0.dp`.
+### `d3eb1eb` — 2026-12-25 (`v1`)
+- **Part 6:** Added `Engine/Chores/SmartRenameSuggester.swift` (grounded natural-order naming, evidence sentence, `\b\d{5,}\b` scrubbing, skips clean/sensitive/prompt-injection/rejected names, ` 2` collision suffix) + `Tests/EngineTests/Part6SmartRenameTests.swift` (30-document suite).
 
-### Prior `round-2` milestones (already in `new-look` history)
+### `56abbcf` — 2026-12-25 (`v1`)
+- **Part 5:** Added `schema-v14-received-items` migration, `Engine/Search/ReceivedItemStore.swift`, bumped `HTTPRequestParser.maxUploadBodyBytes` to 1 GB, updated `/api/upload` (507 free-space check, atomic dedupe, stale temp cleanup, async indexing, `item_received` event), fixed `/api/capture` to use `self.inboxDir`, added `Tests/EngineTests/Part5ReceivedItemsTests.swift`.
+
+### `638dd8f` — 2026-12-25 (`v1`)
+- **Part 4:** Pushed `kind` (`sqlKindClause`), `folder` (`instr()`), `after`, `before` into `HybridSearch.lexicalSearch` SQL before `LIMIT`; fixed `offset` fetch window in `UnifiedSearch`; added `GET /api/filters/folders` and filter params/`hasMore`/400 guard on `GET /api/search`; added `Tests/EngineTests/Part4FilterTests.swift`.
+
+### `aa95da0` — 2026-12-25 (`v1`)
+- **Part 3:** Added `schema-v13-folder-appearance` (`collections.color`, `collections.icon`), renamed `On-the-Go` → **Important papers** (`on-the-go`) and `Code & Specs` → **Code** with `colorName`/`isPrivate`/`importantPaperFileIDs`, enriched `CollectionStore` (`updateAppearance`, `restore`), added `GET /api/folders`, `GET /api/folders/items`, and `GET /api/thumbnail` (JPEG ≤320 cached in `supportDir/thumbnails`, 404 for private/iCloud/missing).
+
+### `fd207bb` — 2026-12-25 (`v1`)
+- **Part 2:** Copied `DowseGlass.swift`, `DowseMotion.swift`, `GlassFolder.swift` into `DesignSystem/Shared/` (wired into `Companion/iOS/project.yml`); copied `DowseMotion.kt` and `GlassFolder.kt` into Android; added Increase Contrast 1 pt border in `DowseGlass.swift`; updated `PrimaryGoldButtonStyle` to Capsule with `DowseMotion.press`; replaced `MobileTheme.hapticLight()` with `sensoryFeedback`.
+
+### `e002dd4` — 2026-12-25 (`v1`)
+- **Part 1:** Added `schema-v12-part1-speed` (`entity_rules_version`, `entity_source_mtime`, `startup_leases`), `tryAcquireLease`/`releaseLease`/`checkpointWAL()`, ≤100-row batched `EntityIndexer` backfills with `Task.yield()`, signal-based `IndexingCoordinator.wake()` (60s idle safety net), throttled off-main `DowseAppState.refreshStatus(throttled:)`, 64 MB `FileThumbnailLoader` cost limit, Android R8 + resource shrinking (`proguard-rules.pro`), and `Tests/EngineTests/Part1SpeedTests.swift`.
+
+### `08a8403` — 2026-12-25 (`v1`)
+- **Part 0:** Fixed `StepAReviewTests.swift` `file_entities` column typo, silenced 7 unhandled-file warnings in `Package.swift` `Docs` target, created `Docs/V1_REPORT.md`.
+
+### `4df2a8e` — 2026-12-25 (`v1`, cherry-picked from `app-icons` `49af027`)
+- Added app icons, `MenuBarGlyph`, dark/light `Art*` SVG/vector illustrations, Android adaptive/monochrome icons (`dowse_mark.png` deleted), `Docs/design/v1/` reference screens and ready-made code, `Docs/brand/` assets, and `HELIUM_PROMPT_5.md`.
+
+### Prior `new-look` / `round-2` commits
+- `1b3ab44` — Align `comingUp` cap to 4 on iOS and enrich `/api/collections/items` fields.
+- `3ddb101` — Fix Android `DowseApiClientTest.kt:79` warning, update `AGENTS.md` `gh` note, create `Docs/CHANGES_LOG.md`.
+- `d594b7d` — Add deduplication tests for `documentRadar` and Android file list parsing (`17/17` Android tests).
+- `24bdb63` — New look: Mac, iPhone, and Android screens (`53` files, `+5166 / -1744`).
 - `a0c90fd` — Bugs 19–21 (Mac): shelf drop file URL fallback, notification sync & no-repeat, open reminder at page.
 - `7c4a681` — Bugs 10–18 (Android): `file_paths.xml`, `PairingLink` parser & confirm, Ask `fileID`, `comingUp`, cancel download, friendly errors, disconnect clear, pairing rotation & icon.
 - `cf074b6` — Bugs 2–9 (iPhone): Vault privacy fix, real file export, Save to Vault, Ask `fileID` & closest, Try Again, `comingUp`, cancel search, multi-address download.
 - `600940d` — Bug 1 (Server): `/api/ask` adds `fileID` on sources and `closestFileItems`.
-- `27960f4` — Round 4 (Part 4): Android theme, ViewModel, separate screens, Material icons, edge-to-edge, friendly errors, unit tests.
-- `3b7996b` — Round 4 (Part 3): native iPhone Search, Ask, Vault, Settings screens using `MobileTheme`.
-- `4742b8c` — Round 4 (Step A): setup reopen checks, preserve ticked folders, `EntityIndexer` precision, local notifications, strict date queries, multi-row shelf drag.
