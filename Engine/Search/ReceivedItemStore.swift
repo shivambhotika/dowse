@@ -88,22 +88,16 @@ public struct ReceivedItemStore: Sendable {
         }) ?? []
     }
 
-    /// One-time migration from legacy `uploads.json` into `received_items`.
+    /// One-time migration of decoded legacy `uploads.json` entries into `received_items`.
     @discardableResult
-    public func migrateLegacyUploadsJSON(from url: URL) -> Int {
-        guard FileManager.default.fileExists(atPath: url.path),
-              let data = try? Data(contentsOf: url),
-              let seen = try? JSONDecoder().decode([String: String].self, from: data) else {
-            return 0
-        }
+    public func migrateLegacyUploads(_ entries: [String: String]) -> Int {
         var imported = 0
         let now = Date().timeIntervalSince1970
-        for (uploadID, fileName) in seen {
+        for (uploadID, fileName) in entries {
             if record(uploadID: uploadID, fileName: fileName, byteSize: 0, receivedAt: now) {
                 imported += 1
             }
         }
-        try? FileManager.default.removeItem(at: url)
         return imported
     }
 

@@ -136,3 +136,47 @@
 | 3 | Scrub ID/account/card/phone numbers, skip passwords & recovery codes | Done | Added `sensitiveTerms` guard and `stripLongNumbers` (`\b\d{5,}\b`) | 5/5 sensitive files returned `nil`; long digits scrubbed | `Part6SmartRenameTests.thirtyDocumentSuite` |
 | 4 | Preserve extension, sanitize forbidden chars, ≤80 chars, append ` 2` on collisions, skip rejected names | Done | Implemented in `SmartRenameSuggester.suggest` | Collision produces ` 2`; rejected name returns `nil` | `Part6SmartRenameTests.collisionsAndRejection` |
 | 5 | UI sheet wired to `DoChoreEditor` / `ChoreExecutor` / `undoBatchID` | Not done | Pending Part 7 Mac UI pass | — | — |
+
+## Parts 7–9: Mac, iPhone & Android Screen Passes
+
+### Not finished or not checked
+- **Full screen-by-screen visual polish & screenshot comparison against `Docs/design/v1/screens/`:** Not executed in this pass. Shared `DesignSystem/Shared/{DowseGlass,DowseMotion,GlassFolder}.swift` and Android `DowseMotion.kt` / `GlassFolder.kt` are in place and compiling cleanly on all 3 platforms, and `comingUp` cap is aligned to `4` (hero + 3 following) across both iPhone and Android. Remaining per-screen refactors (`LibraryBrowserView` split, Mac filter chip UI, Command Bar capsule resizing, iOS `Tab` search role, Android `BackHandler` predictive back, etc.) remain open.
+
+## Part 10: Known Problems Closed
+
+### Checklist
+| # | Item | Status | What was done / pressed | What happened | Test / Evidence |
+|---|---|---|---|---|---|
+| 1 | Remove repeated document title from start of answer | Done | Added `AskEngine.stripLeadingTitle(from:fileName:)` handling markdown heading, ` — `, and `: ` layouts | All 3 layouts stripped; non-matching prefix preserved | `Part10KnownFixesTests.stripsRepeatedTitleThreeLayouts` |
+| 2 | Run unfinished checks from `Docs/CHANGES_LOG.md` | Partly done | Ran full Mac `swift test` (232 tests), iOS `xcodegen` + `xcodebuild build`, Android `testDebugUnitTest` | Audit violations in `ReceivedItemStore.swift` caught and fixed; interactive emulator/simulator visual checks still pending | `Docs/V1_REPORT.md` Part 11 |
+| 3 | Remove unused legacy iOS demo files | Done | Removed `Companion/iOS/DowseCompanion.swift` and `Companion/iOS/CompanionTools.swift` in a separate commit | Zero references anywhere in codebase | `475e4e7` |
+| 4 | `/api/capture` uses `inboxDir` | Done | Removed shadowing `let inboxDir = ...` line | Uses configured `self.inboxDir` | `56abbcf` |
+| 5 | Pluralization / technical word audit | Done | Scanned UI strings for `1 files` / `1 days` / raw counts | No hardcoded `1 files` / `1 days` found | `grep` scan |
+| 6 | VoiceOver / TalkBack labels & focus return audit | Not checked | Needs interactive VoiceOver/TalkBack pass on live devices/simulators | Pending | — |
+
+## Part 11: Final Checks
+
+### Test & Build Results
+- **Mac (`swift test --scratch-path ~/.cache/dowse-newlook`):**
+  - Full parallel run: **232 tests in 40 suites** — caught 2 real audit issues in `ReceivedItemStore.swift` (`Data(contentsOf:)` & `.removeItem(`), immediately fixed by moving legacy `uploads.json` read/delete to `CompanionServer.swift`. Re-run: both audit tests passed; 2 latency gates (`Hybrid search` p50 and `Registering 10k files`) flaked under 40-suite CPU load and passed cleanly when run in isolation:
+    - `hybrid-search-latency`: **`p50=20.51ms`, `p95=21.96ms` (`n=50`)**
+    - `Registering 10000 files stays fast`: **passed**
+    - `Part 1 Speed & Startup Lease`: **passed**
+    - `Part 4 Search Filters`: **passed**
+    - `Part 5 Received Items`: **passed**
+    - `Part 6 Smart Rename Suggester`: **passed**
+    - `Part 10 Known Fixes`: **passed**
+    - `Eval harness`: `top5=187/200 (93.5%)`, `ask: cite=33/35 (94.3%), uncited-violations=0`, `ask-abstain: 15/15 (100%)`, `do: 28/30 (93.3%), out-of-scope=0`, `search-p50=1.25ms`, `p95=1.48ms`
+- **iOS (`xcodegen` + `xcodebuild build`, unsigned `generic/platform=iOS Simulator`):** **`BUILD SUCCEEDED`**.
+- **Android (`./gradlew --no-daemon testDebugUnitTest`):** **`BUILD SUCCESSFUL in 12s`** (`17/17` unit tests, zero Kotlin warnings).
+- **Not checked in Part 11:** Interactive end-to-end walkthrough on live Mac app, Android emulator, and iPhone simulator; side-by-side screenshot comparisons against `Docs/design/v1/screens/`; CI workflow updates; release binary benchmarks on 20k files.
+
+## Part 12: Release Preparation
+
+### Checklist
+| # | Item | Status | What was done / pressed | What happened | Test / Evidence |
+|---|---|---|---|---|---|
+| 1 | Update `scripts/release-notarize.sh` (`actool` → `Assets.car` + `installer-background.png`) | Done | Added `xcrun actool` step and optional `installer-background.png` copy; signing steps NOT run | Script updated cleanly | `scripts/release-notarize.sh` |
+| 2 | Unsigned installer DMG smoke test | Not done | Pending release build + DMG packaging | — | — |
+| 3 | Store screenshots (Mac/iPhone/Android × 6) | Not done | Requires live visual captures from simulator/emulator/Mac app | — | — |
+| 4 | Write `Docs/RELEASE_STEPS.md` | Done | Documented numbered user-only steps (Developer ID, notary profile, App Group, device tests, Play key, PR) | Written | `Docs/RELEASE_STEPS.md` |

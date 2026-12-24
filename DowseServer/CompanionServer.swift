@@ -110,7 +110,12 @@ final class CompanionServer: @unchecked Sendable {
                             try? FileManager.default.removeItem(at: url)
                         }
                     }
-                    _ = ReceivedItemStore(database: db).migrateLegacyUploadsJSON(from: support.appendingPathComponent("uploads.json"))
+                    let legacyURL = support.appendingPathComponent("uploads.json")
+                    if let data = try? Data(contentsOf: legacyURL),
+                       let entries = try? JSONDecoder().decode([String: String].self, from: data) {
+                        _ = ReceivedItemStore(database: db).migrateLegacyUploads(entries)
+                        try? FileManager.default.removeItem(at: legacyURL)
+                    }
                     await self.unifiedSearch.entityIndexer.runStartupBackfills(owner: "dowse-server-\(ProcessInfo.processInfo.processIdentifier)")
                 }
             case .failed(let error):

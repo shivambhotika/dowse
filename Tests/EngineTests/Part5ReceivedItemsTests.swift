@@ -25,11 +25,7 @@ struct Part5ReceivedItemsTests {
         #expect(store.existing(uploadID: "up-1")?.fileName == "receipt.pdf")
         #expect(store.existing(uploadID: "up-1")?.phoneName == "My iPhone")
 
-        let legacyURL = root.appendingPathComponent("uploads.json")
-        let encoded = try JSONEncoder().encode(["legacy-1": "photo.jpg", "up-1": "ignored.pdf"])
-        try encoded.write(to: legacyURL)
-        #expect(store.migrateLegacyUploadsJSON(from: legacyURL) == 1)
-        #expect(!FileManager.default.fileExists(atPath: legacyURL.path))
+        #expect(store.migrateLegacyUploads(["legacy-1": "photo.jpg", "up-1": "ignored.pdf"]) == 1)
         #expect(store.existing(uploadID: "legacy-1")?.fileName == "photo.jpg")
         #expect(store.recent(withinDays: 7, limit: 10, now: now).count == 2)
     }

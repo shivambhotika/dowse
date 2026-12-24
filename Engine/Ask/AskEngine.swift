@@ -178,10 +178,11 @@ public struct AskEngine: Sendable {
             // retrieved. Invented citations drop the sentence exactly like missing ones.
             let valid = Array(Set(citations.filter { $0 >= 1 && $0 <= chunks.count })).sorted()
             guard !valid.isEmpty else { continue }
-            let text = Self.stripCitations(from: sentence)
+            let rawText = Self.stripCitations(from: sentence)
             let citedChunks = valid.map { chunks[$0 - 1] }
-            guard Self.sentenceNumbersSupported(sentence: text, citedChunks: citedChunks) else { continue }
-            kept.append(AskResponse.Sentence(text: text, citations: valid))
+            guard Self.sentenceNumbersSupported(sentence: rawText, citedChunks: citedChunks) else { continue }
+            let text = Self.stripLeadingTitle(from: rawText, fileName: citedChunks.first?.fileName ?? "")
+            kept.append(AskResponse.Sentence(text: text.isEmpty ? rawText : text, citations: valid))
         }
 
         guard !kept.isEmpty else {
@@ -528,6 +529,41 @@ public struct AskEngine: Sendable {
         return matches.map { match in
             ns.substring(with: match.range).replacingOccurrences(of: ",", with: "")
         }
+    }
+
+    /// Removes a repeated document title from the start of an answer sentence while leaving
+    /// the cited body sentence intact (handles newline headers, `# ` markdown titles, and `Title — body` / `Title: body`).
+    public static func stripLeadingTitle(from sentence: String, fileName: String) -> String {
+        let trimmed = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return trimmed }
+        let stem = (fileName as NSString).deletingPathExtension
+            .replacingOccurrences(of: "_", with: " ")
+            .replacingOccurrences(of: "-", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let stemLower = stem.lowercased()
+        guard stemLower.count >= 4 else { return trimmed }
+
+        // Layout 1: multi-line where line 1 is `# Title` or `Title` matching fileName stem.
+        let lines = trimmed.components(separatedBy: .newlines)
+        if lines.count >= 2 {
+            let first = lines[0].trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "#")))
+            if first.lowercased() == stemLower || (first.count >= 4 && first.lowercased().contains(stemLower)) {
+                let rest = lines.dropFirst().joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+                if rest.count >= 10 { return rest }
+            }
+        }
+
+        // Layout 2 & 3: `Title: body`, `Title — body`, `Title - body`
+        for sep in [" — ", " - ", ": "] {
+            if let range = trimmed.range(of: sep) {
+                let head = String(trimmed[..<range.lowerBound]).trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "#")))
+                let tail = String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if head.lowercased() == stemLower && tail.count >= 10 {
+                    return tail
+                }
+            }
+        }
+        return trimmed
     }
 
     static func citationIndices(in sentence: String) -> [Int] {

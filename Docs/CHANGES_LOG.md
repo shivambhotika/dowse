@@ -6,14 +6,9 @@ Living log of code changes, commits, verification status, and open items.
 ## Current Repo State (2026-12-25)
 
 - **Active worktree:** `~/Developer/local-mac-brain-new-look`
-- **Branch:** `new-look`
-- **Disk free:** ~140 MiB (`df -h ~` dropped further from 1.0 GiB; something outside this task is consuming space). Still too low for `swift build`, `swift test`, Android emulator, or a new iOS simulator.
-- **Unfinished verification:**
-  - Step 2 (Mac `swift build`, `swift test`, live/fixture visual checks) — blocked by disk space.
-  - Step 3 (`dowse-server` on port `18942`) — blocked by Step 2.
-  - Step 4 (Android emulator dark/light visual checks) — blocked by disk space.
-  - Step 5 (iPhone simulator build/tests/visual checks) — blocked by disk space.
-  - Step 6 (Final all-platform re-run and screenshots) — blocked by Steps 2–5.
+- **Branch:** `v1` (branched from `new-look` at `1b3ab44`, cherry-picked `app-icons` `49af027` → `4df2a8e`)
+- **Progress:** See [Docs/V1_REPORT.md](V1_REPORT.md) for the full part-by-part checklist, test numbers, and remaining items.
+- **Release steps for user:** See [Docs/RELEASE_STEPS.md](RELEASE_STEPS.md).
 
 ## Known Conflicts & Misalignments
 

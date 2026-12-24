@@ -26,10 +26,16 @@ cp "$SCRATCH/release/dowse-mcp" "$APP_DIR/Contents/MacOS/dowse-mcp"
 cp "$SCRATCH/release/dowse-server" "$APP_DIR/Contents/MacOS/dowse-server"
 chmod +x "$APP_DIR/Contents/MacOS/Dowse" "$APP_DIR/Contents/MacOS/dowse-mcp" "$APP_DIR/Contents/MacOS/dowse-server"
 
-echo "==> Adding the app and menu bar icons..."
+echo "==> Compiling asset catalog (Assets.car) and adding app/menu bar icons..."
 ICONSET="$(mktemp -d)/AppIcon.iconset"
 ICONS="Xcode/Assets.xcassets"
 mkdir -p "$ICONSET" "$APP_DIR/Contents/Resources"
+xcrun actool "$ICONS" \
+  --compile "$APP_DIR/Contents/Resources" \
+  --platform macosx \
+  --minimum-deployment-target 15.0 \
+  --app-icon AppIcon \
+  --output-partial-info-plist "$(mktemp)"
 for size in 16 32 128 256 512; do
   cp "$ICONS/AppIcon.appiconset/icon_$size.png" "$ICONSET/icon_${size}x${size}.png"
   cp "$ICONS/AppIcon.appiconset/icon_$((size * 2)).png" "$ICONSET/icon_${size}x${size}@2x.png"
@@ -38,6 +44,10 @@ iconutil -c icns "$ICONSET" -o "$APP_DIR/Contents/Resources/AppIcon.icns"
 for suffix in "" "@2x" "@3x"; do
   cp "$ICONS/MenuBarGlyph.imageset/glyph18$suffix.png" "$APP_DIR/Contents/Resources/MenuBarGlyph$suffix.png"
 done
+if [ -f "Docs/brand/installer-background.png" ]; then
+  mkdir -p "$APP_DIR/Contents/Resources/brand"
+  cp "Docs/brand/installer-background.png" "$APP_DIR/Contents/Resources/brand/installer-background.png"
+fi
 
 echo "==> Signing with Hardened Runtime ($IDENTITY)..."
 for bin in dowse-mcp dowse-server Dowse; do
