@@ -282,16 +282,21 @@ class DowseApiClient(
         return (0 until array.length()).map { array.getJSONObject(it) }
     }
 
+    internal fun parseFileRows(json: JSONObject, name: String, filterAvailable: Boolean = false): List<SearchHit> =
+        rows(json, name)
+            .filter { !filterAvailable || it.optBoolean("isAvailable", true) }
+            .map { fileRow(it) }
+            .distinctBy { it.fileID }
+
     /** Papers the Mac thinks are important: IDs, bank papers, travel and recovery codes. */
-    suspend fun essentials(): List<SearchHit> = rows(getJson("/api/essentials"), "files").map { fileRow(it) }.distinctBy { it.fileID }
+    suspend fun essentials(): List<SearchHit> = parseFileRows(getJson("/api/essentials"), "files")
 
     suspend fun collections(): List<RemoteCollection> = rows(getJson("/api/collections"), "collections").map {
         RemoteCollection(it.optString("id"), it.optString("name"), it.optInt("fileCount"))
     }
 
     suspend fun collectionItems(id: String): List<SearchHit> =
-        rows(getJson("/api/collections/items?id=${URLEncoder.encode(id, "UTF-8")}"), "items")
-            .filter { it.optBoolean("isAvailable", true) }.map { fileRow(it) }.distinctBy { it.fileID }
+        parseFileRows(getJson("/api/collections/items?id=${URLEncoder.encode(id, "UTF-8")}"), "items", filterAvailable = true)
 
     /** Used to pick a card colour, so a failure only means "Other". */
     suspend fun fileCategory(fileID: String): String =

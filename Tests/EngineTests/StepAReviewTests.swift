@@ -298,4 +298,31 @@ struct StepAReviewTests {
         #expect(moved[0].identifier != id)
         #expect(moved[0].identifier == DatedFactNotificationScheduler.identifier(fileID: "lease-move", kind: .renews, isoDate: "2027-01-20"))
     }
+
+    @Test("documentRadar returns one row per file even with multiple month entries")
+    func documentRadarDeduplicatesMultipleMonths() throws {
+        let (root, db) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let now = Date().timeIntervalSince1970
+        try db.write { d in
+            try d.execute(sql: """
+                INSERT INTO files (id, file_inode, volume_uuid, current_path, file_name, file_extension, byte_size, created_at, modified_at, is_deleted)
+                VALUES ('id-1', 1, 'V', '/tmp/docs/passport.pdf', 'passport.pdf', 'pdf', 100, ?, ?, 0),
+                       ('id-2', 2, 'V', '/tmp/docs/license.pdf', 'license.pdf', 'pdf', 100, ?, ?, 0)
+                """, arguments: [now, now, now - 10, now - 10])
+            try d.execute(sql: """
+                INSERT INTO file_entities (id, file_id, entity_type, entity_value, category, created_at)
+                VALUES ('e-dt-1', 'id-1', 'doc_type', 'id_proof', 'id_proof', ?),
+                       ('e-m-1', 'id-1', 'month', '2026-01', 'id_proof', ?),
+                       ('e-m-2', 'id-1', 'month', '2026-06', 'id_proof', ?),
+                       ('e-m-3', 'id-1', 'month', '2027-03', 'id_proof', ?),
+                       ('e-dt-2', 'id-2', 'doc_type', 'id_proof', 'id_proof', ?)
+                """, arguments: [now, now, now, now, now - 10])
+        }
+
+        let items = ProactiveEngine(database: db).documentRadar(limit: 2)
+        #expect(items.count == 2)
+        #expect(items.map(\.fileID) == ["id-1", "id-2"])
+    }
 }

@@ -89,4 +89,21 @@ class VaultAndHomeTest {
         assertEquals(PaperKind.Recovery, PaperKind.of("credentials", "codes.txt"))
         assertEquals(PaperKind.Other, PaperKind.of("resume", "cv.pdf"))
     }
+
+    @Test
+    fun duplicateFileIDsCollapseToOneRow() {
+        val json = org.json.JSONObject(
+            """
+            {
+              "files": [
+                {"fileID": "dup-1", "fileName": "passport.pdf", "path": "/a/passport.pdf", "ext": "pdf", "category": "id_proof"},
+                {"fileID": "dup-1", "fileName": "passport.pdf", "path": "/a/passport.pdf", "ext": "pdf", "category": "id_proof"},
+                {"fileID": "uniq-2", "fileName": "license.pdf", "path": "/a/license.pdf", "ext": "pdf", "category": "id_proof"}
+              ]
+            }
+            """.trimIndent()
+        )
+        val parsed = DowseApiClient().parseFileRows(json, "files")
+        assertEquals(listOf("dup-1", "uniq-2"), parsed.map { it.fileID })
+    }
 }
