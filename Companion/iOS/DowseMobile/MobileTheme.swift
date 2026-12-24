@@ -57,19 +57,18 @@ enum MobileTheme {
         f.timeStyle = .none
         return f.string(from: date)
     }
-
-    static func hapticLight() {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-    }
 }
 
 struct PrimaryGoldButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduced
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.headline)
             .frame(maxWidth: .infinity, minHeight: 50)
-            .background(MobileTheme.oreFill.opacity(configuration.isPressed ? 0.85 : 1.0))
+            .background(MobileTheme.cardGold, in: Capsule())
             .foregroundStyle(MobileTheme.onGold)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .scaleEffect(configuration.isPressed && !reduced ? 0.97 : 1)
+            .opacity(configuration.isPressed && reduced ? 0.75 : 1)
+            .animation(DowseMotion.pick(DowseMotion.press, reduced: reduced), value: configuration.isPressed)
     }
 }

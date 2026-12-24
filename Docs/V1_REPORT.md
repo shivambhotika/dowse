@@ -24,3 +24,47 @@
 
 ### Steps only the user can do
 - None for Part 0.
+
+## Part 1: Speed
+
+### Not finished or not checked
+- **`DatabasePool` migration:** Kept `DatabaseQueue` intentionally because `BrainDatabase.inMemory()` tests and 95 existing `.queue.` call sites depend on `DatabaseQueue`; implemented the prompt's explicit fallback (batches of ≤ 100 files + `Task.yield()` between batches + `PRAGMA wal_checkpoint(TRUNCATE)`).
+- **Replacing `material-icons-extended` on Android:** Not done yet (18 icons identified; R8 + resource shrinking enabled in `build.gradle.kts` with `proguard-rules.pro`; release APK size not yet measured).
+- **Live 20k-file startup/typing/window-visible/idle-CPU benchmarks & per-table size breakdown:** Not measured interactively in this pass — will measure in Part 11.
+- **Scrolling Library with 60 folders & 500 files:** Not visually checked yet (Library folder redesign is Part 3).
+
+### Checklist
+| # | Item | Status | What was done / pressed | What happened | Test / Evidence |
+|---|---|---|---|---|---|
+| 1 | Save rule version per file (`entity_rules_version`, `entity_source_mtime`) | Done | Added `schema-v12-part1-speed` in `BrainDatabase.swift` & updated `EntityIndexer` | Second pass processes **0** unchanged rows | `Part1SpeedTests.searchCompletesDuringBackfill` |
+| 2 | Background work in batches of ≤ 100 files with yield | Done | Updated `backfillMissing`, `backfillFromChunks`, `refreshICloudCache`, `runStartupBackfills` | Concurrent search completes < 500 ms during 4,000-file backfill | `Part1SpeedTests.searchCompletesDuringBackfill` |
+| 3 | Reads during writes (`DatabasePool` or batched `DatabaseQueue`) | Done | Kept `DatabaseQueue` with ≤100-row batches + yield (GRDB `DatabasePool` incompatible with `inMemory()` + 95 `.queue.` sites) | Search finishes during backfill without blocking | `Part1SpeedTests.searchCompletesDuringBackfill` |
+| 4 | Cross-process startup lease | Done | Added `startup_leases` table, `tryAcquireLease`, `releaseLease`; wired in `DowseAppState` & `CompanionServer` | Second owner blocked until release or expiry | `Part1SpeedTests.startupLeaseBlocksSecondOwner` |
+| 5 | Signal-based indexer wake + 60s safety net | Done | Added `wake()` / `waitForWorkOrTimeout(60s)` in `IndexingCoordinator`; called from `scanRoots`, `indexSingleFile`, `handleWatcherEvents` | Eliminated 1s idle polling | `IndexingCoordinator.swift` |
+| 6 | Publish state only on change; count files off main thread ≤ every 2s | Done | Updated `DowseAppState` progress handler and `refreshStatus(throttled:)` | Avoids redundant publishes & main-thread counts | `DowseAppState.swift` |
+| 7 | Thumbnail cache size limit (64 MB Mac) | Done | Set `cache.totalCostLimit = 64 * 1024 * 1024` + pixel byte cost in `FileThumbnail.swift` | Memory bounded to 64 MB | `FileThumbnail.swift` |
+| 8 | Shorten WAL after large writes | Done | Added `BrainDatabase.checkpointWAL()` (`PRAGMA wal_checkpoint(TRUNCATE)`) called after ≥100 updated rows | Truncates WAL after large startup backfill | `BrainDatabase.swift`, `SemanticConcepts.swift` |
+| 9 | Table size breakdown on 20k files | Not checked | Not run yet | Will run in Part 11 benchmarks | — |
+| 10 | Android R8 + resource shrinking & remove `material-icons-extended` | Partly done | Enabled `isMinifyEnabled = true`, `isShrinkResources = true`, added `proguard-rules.pro`; listed 18 used icons | R8 configured; icon vector replacement & release APK build still pending | `Companion/Android/app/build.gradle.kts` |
+
+### Test Results
+- **Mac (`swift test --scratch-path ~/.cache/dowse-newlook`):** **226 tests in 36 suites passed** (25.480s).
+  - `Hybrid search`: `p50=27.97ms`, `p95=29.69ms` (`n=50`).
+  - `Eval harness`: `search-p50=1.04ms`, `p95=1.12ms`, `top5=187/200 (93.5%)`, `ask: cite=33/35 (94.3%), uncited-violations=0`, `ask-abstain: 15/15 (100%)`, `do: 28/30 (93.3%), out-of-scope=0`.
+
+## Part 2: Shared Look, Movement & Touch Feedback
+
+### Not finished or not checked
+- **Visual verification of glass, Increase Contrast border, Reduce Transparency, and Reduce Motion:** Not visually checked yet — will capture & inspect in Part 11.
+- **Full adoption of `.dowseGlass(...)`, `DowseMotion.*`, and `GlassFolder` across every individual screen:** Rolled out screen-by-screen in Parts 3, 7, 8, and 9.
+- **Mac `NSHapticFeedbackManager` `.alignment` on folder drop:** Will wire with folder drops in Part 3.
+
+### Checklist
+| # | Item | Status | What was done / pressed | What happened | Test / Evidence |
+|---|---|---|---|---|---|
+| 1 | Copy `DowseMotion.swift`, `DowseGlass.swift`, `GlassFolder.swift` into `DesignSystem/Shared/` & add to `Companion/iOS/project.yml` | Done | Copied files, added `../../DesignSystem/Shared` to `DowseMobile` sources (kept out of `DowseMobileTests`) | Built cleanly on both Mac and iOS | `swift build` (20.85s), `xcodebuild` (`BUILD SUCCEEDED`) |
+| 2 | Copy `DowseMotion.kt`, `GlassFolder.kt` into Android package | Done | Copied into `Companion/Android/app/src/main/java/com/dowsemac/companion/` | Built cleanly & passed unit tests | Gradle `BUILD SUCCESSFUL in 19s` |
+| 3 | Increase Contrast 1 pt border in `DowseGlass.swift` | Done | Added `@Environment(\.colorSchemeContrast)` with 1 pt border on `.increased` across solid/glass/material paths | Compiles cleanly on Mac & iOS | `DesignSystem/Shared/DowseGlass.swift` |
+| 4 | Primary gold capsule button with `DowseMotion.press` on iOS | Done | Updated `PrimaryGoldButtonStyle` in `MobileTheme.swift` to `Capsule()` `#E5B84B` / `#1A1408` with `DowseMotion.press` | Compiles cleanly | `Companion/iOS/DowseMobile/MobileTheme.swift` |
+| 5 | Replace `MobileTheme.hapticLight()` with `sensoryFeedback` | Done | Removed `MobileTheme.hapticLight()`; added `.sensoryFeedback(.impact(weight: .light), ...)` and `.sensoryFeedback(.success, ...)` in `PairingViews.swift` | Compiles cleanly; zero remaining `hapticLight` calls | `PairingViews.swift` |
+| 6 | Visual & runtime verification of animations, haptics, and accessibility states | Not checked | Not run on simulator/emulator/live Mac window yet | Will check in Part 11 | — |

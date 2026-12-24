@@ -93,7 +93,6 @@ struct PairingWelcomeView: View {
             .sheet(isPresented: $showScanner) {
                 QRScannerSheet(
                     onValidQR: { qr in
-                        MobileTheme.hapticLight()
                         showScanner = false
                         pendingQR = qr
                     },
@@ -103,6 +102,8 @@ struct PairingWelcomeView: View {
                     }
                 )
             }
+            .sensoryFeedback(.impact(weight: .light), trigger: pendingQR != nil) { _, newValue in newValue }
+            .sensoryFeedback(.success, trigger: client.isPaired) { _, newValue in newValue }
             .sheet(isPresented: $showManual) {
                 ManualPairingSheet(client: client)
             }
@@ -151,7 +152,6 @@ struct PairingWelcomeView: View {
         Task {
             do {
                 try await client.pair(using: qr)
-                MobileTheme.hapticLight()
             } catch {
                 errorText = error.localizedDescription
             }
@@ -256,7 +256,6 @@ struct ManualPairingSheet: View {
         Task {
             do {
                 try await client.pair(code: code, confirmedFingerprint: fingerprint)
-                MobileTheme.hapticLight()
                 dismiss()
             } catch {
                 errorText = error.localizedDescription
