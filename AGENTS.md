@@ -159,4 +159,10 @@ xcodebuild -project DowseMobile.xcodeproj -scheme DowseMobile -destination 'id=4
 - **Neural Core ML weights (`bge-small-en-v1.5.mlmodelc` / CLIP):** `coremltools` is not installed on this Mac and `~/Library/Application Support/Dowse/Models` does not yet exist. `/api/health` reports `"Apple NaturalLanguage (Word Vectors · Safe Mode)"` until a compiled `.mlmodelc` is placed there.
 - **iCloud offloaded files:** Many files under `~/Documents/Essentials/` are `dataless` in iCloud Drive — mark that folder **Keep Downloaded** in Finder so the iPhone Vault can sync them offline.
 - **Stale `file_entities` rows:** A few pre-fix docs (e.g. `license_compatibility_matrix.md`) were tagged before the `isDriversLicense` guard was added and can be cleared on the next entity reindex.
-- **Public release & PR #3:** Run `scripts/release-notarize.sh` once a `Developer ID Application` certificate is available, and open PR #3 (`milestone-3-index-models` → `main`) on GitHub (`gh` CLI is not installed on this Mac).
+- **Public release & PR #3:** Run `scripts/release-notarize.sh` once a `Developer ID Application` certificate is available, and open PR #3 (`milestone-3-index-models` → `main`) on GitHub (`gh` CLI is installed at `/opt/homebrew/bin/gh`).
+
+---
+
+## 9. Living Commit Log
+
+- Update [Docs/CHANGES_LOG.md](Docs/CHANGES_LOG.md) every time you write and commit new code: record the commit hash, summary of changes, verification commands/results, and any remaining gaps or conflicts.

@@ -76,7 +76,7 @@ class DowseApiClientTest {
         val cache = File(System.getProperty("java.io.tmpdir")!!, "dowse-paths-${System.nanoTime()}")
         try {
             val out = File(DowseApiClient.sharedFilesDir(cache), "report.pdf")
-            out.parentFile.mkdirs()
+            out.parentFile?.mkdirs()
             out.writeBytes(byteArrayOf(1, 2, 3))
             val relative = out.relativeTo(cache).invariantSeparatorsPath
             assertTrue(relative.startsWith("shared_files/"))
