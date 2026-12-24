@@ -101,7 +101,16 @@ final class CompanionServer: @unchecked Sendable {
                 }
                 self.emitJSON(info)
                 self.startNetworkMonitor()
+                // Clean up stale partial uploads and import legacy uploads.json once.
+                let support = self.supportDir
+                let db = self.database
                 Task.detached(priority: .utility) {
+                    if let entries = try? FileManager.default.contentsOfDirectory(at: support, includingPropertiesForKeys: nil) {
+                        for url in entries where url.lastPathComponent.hasPrefix("upload-") && url.pathExtension == "tmp" {
+                            try? FileManager.default.removeItem(at: url)
+                        }
+                    }
+                    _ = ReceivedItemStore(database: db).migrateLegacyUploadsJSON(from: support.appendingPathComponent("uploads.json"))
                     await self.unifiedSearch.entityIndexer.runStartupBackfills(owner: "dowse-server-\(ProcessInfo.processInfo.processIdentifier)")
                 }
             case .failed(let error):
@@ -460,6 +469,7 @@ final class CompanionServer: @unchecked Sendable {
             sendJSON(connection, object: ["ticket": ticket.ticket, "expiresAt": ticket.expiresAt])
 
         case ("POST", "/api/upload"):
+            let maxBytes = 1_073_741_824 // 1 GB
             let rawID = (queryItems.first(where: { $0.name == "id" })?.value ?? UUID().uuidString)
                 .filter { $0.isLetter || $0.isNumber || $0 == "-" }
             let uploadID = rawID.isEmpty ? UUID().uuidString : String(rawID.prefix(36))
@@ -470,16 +480,23 @@ final class CompanionServer: @unchecked Sendable {
                 .replacingOccurrences(of: ":", with: "_")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let safeName = cleaned.isEmpty ? "shared-file.bin" : String(cleaned.prefix(120))
-            let ledgerURL = supportDir.appendingPathComponent("uploads.json")
-            var seen: [String: String] = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: ledgerURL))) ?? [:]
-            if let existing = seen[uploadID] {
-                sendJSON(connection, object: ["ok": true, "id": uploadID, "fileName": existing, "duplicate": true])
+            let receivedStore = ReceivedItemStore(database: database)
+            if let existing = receivedStore.existing(uploadID: uploadID) {
+                sendJSON(connection, object: ["ok": true, "id": uploadID, "fileName": existing.fileName, "duplicate": true])
                 return
             }
-            if req.body.count > HTTPRequestParser.maxUploadBodyBytes {
-                sendJSON(connection, status: "413 Payload Too Large", object: ["error": "File exceeds 100 MB limit."])
+            if req.body.count > maxBytes {
+                sendJSON(connection, status: "413 Payload Too Large", object: ["error": "This file is larger than 1 GB."])
                 return
             }
+            if let attrs = try? FileManager.default.attributesOfFileSystem(forPath: supportDir.path),
+               let free = (attrs[.systemFreeSize] as? NSNumber)?.int64Value,
+               free < Int64(req.body.count) + 50_000_000 {
+                sendJSON(connection, status: "507 Insufficient Storage", object: ["error": "Not enough free space on your Mac to save this file."])
+                return
+            }
+            let phoneName = req.headers["x-dowse-device-name"]
+            let phoneID = req.headers["x-dowse-device-id"]
             do {
                 try FileManager.default.createDirectory(at: inboxDir, withIntermediateDirectories: true)
                 var destURL = inboxDir.appendingPathComponent(safeName)
@@ -490,22 +507,43 @@ final class CompanionServer: @unchecked Sendable {
                     let uniqueName = ext.isEmpty ? "\(stem)-\(suffix)" : "\(stem)-\(suffix).\(ext)"
                     destURL = inboxDir.appendingPathComponent(uniqueName)
                 }
+                let inserted = receivedStore.record(
+                    uploadID: uploadID,
+                    fileName: destURL.lastPathComponent,
+                    phoneID: phoneID,
+                    phoneName: phoneName,
+                    byteSize: Int64(req.body.count)
+                )
+                if !inserted {
+                    let existing = receivedStore.existing(uploadID: uploadID)
+                    sendJSON(connection, object: ["ok": true, "id": uploadID, "fileName": existing?.fileName ?? destURL.lastPathComponent, "duplicate": true])
+                    return
+                }
                 let tempURL = supportDir.appendingPathComponent("upload-\(UUID().uuidString).tmp")
                 try req.body.write(to: tempURL, options: .atomic)
                 defer { try? FileManager.default.removeItem(at: tempURL) }
                 try FileManager.default.moveItem(at: tempURL, to: destURL)
-                seen[uploadID] = destURL.lastPathComponent
-                if let encoded = try? JSONEncoder().encode(seen) {
-                    try? encoded.write(to: ledgerURL, options: .atomic)
-                }
-                let coordinator = IndexingCoordinator(
-                    database: database,
-                    identityStore: FileIdentityStore(database: database),
-                    throttleProbe: ThrottleProbe.system(),
-                    exclusions: ExclusionRules(directoryNames: [])
-                )
-                _ = try? coordinator.indexSingleFile(at: destURL)
                 sendJSON(connection, object: ["ok": true, "id": uploadID, "fileName": destURL.lastPathComponent, "duplicate": false])
+                emitJSON([
+                    "event": "item_received",
+                    "id": uploadID,
+                    "fileName": destURL.lastPathComponent,
+                    "phoneName": phoneName ?? "Phone",
+                    "byteSize": req.body.count
+                ])
+                let db = self.database
+                let finalURL = destURL
+                Task.detached(priority: .utility) {
+                    let coordinator = IndexingCoordinator(
+                        database: db,
+                        identityStore: FileIdentityStore(database: db),
+                        throttleProbe: ThrottleProbe.system(),
+                        exclusions: ExclusionRules(directoryNames: [])
+                    )
+                    if let rec = try? coordinator.indexSingleFile(at: finalURL) {
+                        ReceivedItemStore(database: db).attachFileID(rec.id, forUploadID: uploadID)
+                    }
+                }
             } catch {
                 sendJSON(connection, status: "500 Internal Server Error", object: ["error": error.localizedDescription])
             }
@@ -525,7 +563,8 @@ final class CompanionServer: @unchecked Sendable {
                 .replacingOccurrences(of: "..", with: "")
                 .prefix(60)
             let fileName = "\(safeStem.isEmpty ? "Clip" : String(safeStem))-\(captureID.prefix(8)).md"
-            let inboxDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Documents/Dowse Inbox", isDirectory: true)
+            let phoneName = (obj["phoneName"] as? String) ?? req.headers["x-dowse-device-name"]
+            let phoneID = (obj["phoneID"] as? String) ?? req.headers["x-dowse-device-id"]
             do {
                 try FileManager.default.createDirectory(at: inboxDir, withIntermediateDirectories: true)
                 let fileURL = inboxDir.appendingPathComponent(fileName)
@@ -539,14 +578,34 @@ final class CompanionServer: @unchecked Sendable {
                     """
                     try Data(markdown.utf8).write(to: fileURL, options: .atomic)
                 }
-                let coordinator = IndexingCoordinator(
-                    database: database,
-                    identityStore: FileIdentityStore(database: database),
-                    throttleProbe: ThrottleProbe.system(),
-                    exclusions: ExclusionRules(directoryNames: [])
+                let size = Int64((try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? Int64) ?? 0)
+                ReceivedItemStore(database: database).record(
+                    uploadID: captureID,
+                    fileName: fileName,
+                    phoneID: phoneID,
+                    phoneName: phoneName,
+                    byteSize: size
                 )
-                _ = try? coordinator.indexSingleFile(at: fileURL)
                 sendJSON(connection, object: ["ok": true, "fileName": fileName, "id": captureID])
+                emitJSON([
+                    "event": "item_received",
+                    "id": captureID,
+                    "fileName": fileName,
+                    "phoneName": phoneName ?? "Phone",
+                    "byteSize": size
+                ])
+                let db = self.database
+                Task.detached(priority: .utility) {
+                    let coordinator = IndexingCoordinator(
+                        database: db,
+                        identityStore: FileIdentityStore(database: db),
+                        throttleProbe: ThrottleProbe.system(),
+                        exclusions: ExclusionRules(directoryNames: [])
+                    )
+                    if let rec = try? coordinator.indexSingleFile(at: fileURL) {
+                        ReceivedItemStore(database: db).attachFileID(rec.id, forUploadID: captureID)
+                    }
+                }
             } catch {
                 sendJSON(connection, status: "500 Internal Server Error", object: ["error": error.localizedDescription])
             }

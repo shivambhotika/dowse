@@ -17,7 +17,7 @@ public struct HTTPRequestParser: Sendable {
 
     public static let maxHeaderBytes = 32 * 1024
     public static let maxJSONBodyBytes = 1 * 1024 * 1024
-    public static let maxUploadBodyBytes = 100 * 1024 * 1024
+    public static let maxUploadBodyBytes = 1024 * 1024 * 1024 // 1 GB
 
     private static let headerEndMarker = Data("\r\n\r\n".utf8)
 

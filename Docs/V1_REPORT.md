@@ -102,3 +102,22 @@
 | 4 | `GET /api/search` `after`, `before`, `folder`, `offset`, `hasMore`, refuse outside watched folders with 400 | Done | Updated `/api/search` in `CompanionServer.swift` | Compiles cleanly across all targets | `DowseServer/CompanionServer.swift` |
 | 5 | `GET /api/filters/folders` | Done | Added endpoint returning custom folders and watched folders with counts | Compiles cleanly | `DowseServer/CompanionServer.swift` |
 | 6 | Mac & phone filter chips / sheets / `ArtNothingFound` | Not done | Pending screen passes in Parts 7–9 | — | Parts 7–9 |
+
+## Part 5: Share to Dowse
+
+### Not finished or not checked
+- **Streaming upload body to disk without buffering in memory:** Server now enforces 1 GB limit, checks free space (507), removes stale `upload-*.tmp` files, deduplicates via `received_items`, responds before indexing, and emits `item_received`; full socket-to-disk streaming parser replacement is pending.
+- **iOS `DowseShare` extension target, App Group `group.com.dowsemac.companion`, shared Keychain migration, background `URLSession` upload queue:** Not done yet.
+- **Android `ShareActivity` (`SEND` / `SEND_MULTIPLE`), WorkManager retry queue, and share sheet UI:** Not done yet.
+- **Phone Home "Sent to your Mac" & Mac Home "From your phone" live card animation:** Not done yet.
+- **End-to-end share tests (10 mixed items, cut halfway, server off→on, >1 GB, emoji/traversal names):** Only DB dedupe + migration unit tested so far.
+
+### Checklist
+| # | Item | Status | What was done / pressed | What happened | Test / Evidence |
+|---|---|---|---|---|---|
+| 1 | `schema-v14-received-items` table & `ReceivedItemStore` | Done | Added migration in `BrainDatabase.swift` and `Engine/Search/ReceivedItemStore.swift` | Duplicate `upload_id` ignored atomically; `uploads.json` migrated & removed | `Part5ReceivedItemsTests.deduplicationAndMigration` (0.018s) |
+| 2 | `/api/upload` 1 GB limit, free-space check (507), stale temp cleanup, phone metadata, async index & `item_received` event | Done | Updated `CompanionServer.swift` and `HTTPRequestParser.maxUploadBodyBytes` (1 GB) | Compiles cleanly across all targets | `swift build` (15.49s) |
+| 3 | `/api/capture` uses `self.inboxDir` (fixes shadowed hardcoded path) | Done | Removed shadowing `let inboxDir = ...` line; records in `received_items` and emits `item_received` | Compiles cleanly | `DowseServer/CompanionServer.swift` |
+| 4 | iOS `DowseShare` extension + App Group + background `URLSession` | Not done | Pending dedicated extension target work | — | — |
+| 5 | Android `ShareActivity` + WorkManager + bottom sheet | Not done | Pending Android share target work | — | — |
+| 6 | Share sheet UI & "Sent to your Mac" / "From your phone" UI | Not done | Pending Parts 7–9 UI passes | — | — |

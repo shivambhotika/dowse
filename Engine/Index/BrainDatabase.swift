@@ -222,6 +222,21 @@ public final class BrainDatabase: @unchecked Sendable {
             try db.execute(sql: "ALTER TABLE collections ADD COLUMN color TEXT NOT NULL DEFAULT 'blue';")
             try db.execute(sql: "ALTER TABLE collections ADD COLUMN icon TEXT NOT NULL DEFAULT 'folder';")
         }
+        migrator.registerMigration("schema-v14-received-items") { db in
+            try db.execute(sql: """
+                CREATE TABLE IF NOT EXISTS received_items (
+                    upload_id TEXT PRIMARY KEY NOT NULL,
+                    file_id TEXT,
+                    file_name TEXT NOT NULL,
+                    phone_id TEXT,
+                    phone_name TEXT,
+                    byte_size INTEGER NOT NULL DEFAULT 0,
+                    received_at REAL NOT NULL,
+                    seen INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_received_items_time ON received_items(received_at DESC);
+                """)
+        }
         try migrator.migrate(queue)
     }
 
