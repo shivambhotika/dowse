@@ -2,6 +2,9 @@ import Foundation
 import Network
 import Security
 import CryptoKit
+import ImageIO
+import PDFKit
+import UniformTypeIdentifiers
 import GRDB
 import Engine
 import CompanionCore
@@ -628,9 +631,165 @@ final class CompanionServer: @unchecked Sendable {
 
         case ("GET", "/api/collections"):
             let cols = CollectionStore(database: database).list().map { c -> [String: Any] in
-                ["id": c.id, "name": c.name, "fileCount": c.fileCount]
+                ["id": c.id, "name": c.name, "fileCount": c.fileCount, "color": c.color, "icon": c.icon]
             }
             sendJSON(connection, object: ["collections": cols])
+
+        case ("GET", "/api/folders"):
+            let smarts = SmartSpace.builtIns.filter { $0.id != "all" }
+            let mine = CollectionStore(database: database).list()
+            let essentialIDs = Set(SmartSpace.importantPaperFileIDs(database: database))
+            let upcoming = DatedFactStore(database: database).upcomingGrouped(limitPerGroup: 50)
+            let dueSoon = upcoming.overdue + upcoming.next30Days
+
+            func dueNote(for fileIDs: Set<String>?, space: SmartSpace?) -> String? {
+                if space?.id == "recent-7d" || space?.id == "pdfs" { return nil }
+                let now = Date()
+                let cal = Calendar.current
+                let matching = dueSoon.filter { fact in
+                    if let fileIDs { return fileIDs.contains(fact.fileID) }
+                    if let space {
+                        let ext = (fact.fileName as NSString).pathExtension.lowercased()
+                        return space.matches(fileName: fact.fileName, ext: ext, previewText: fact.sentence, modifiedAt: now.timeIntervalSince1970)
+                    }
+                    return false
+                }
+                guard !matching.isEmpty else { return nil }
+                let lateCount = matching.filter { ($0.parsedDate ?? now) < cal.startOfDay(for: now) }.count
+                if lateCount > 0 { return "\(lateCount) late" }
+                if matching.count == 1, let date = matching[0].parsedDate {
+                    let days = max(0, cal.dateComponents([.day], from: cal.startOfDay(for: now), to: cal.startOfDay(for: date)).day ?? 0)
+                    return days == 0 ? "1 due today" : "1 due in \(days) \(days == 1 ? "day" : "days")"
+                }
+                return "\(matching.count) due soon"
+            }
+
+            var folders: [[String: Any]] = []
+            func appendSmart(_ space: SmartSpace) async {
+                let ids: Set<String>? = space.id == "on-the-go" ? essentialIDs : nil
+                let countSpace = space.id == "on-the-go" ? SmartSpace(id: "all", name: "Important papers", isBuiltIn: true) : space
+                let page = (try? await unifiedSearch.browseLibrary(space: countSpace, query: "", offset: 0, limit: 3, fileIDs: ids)) ?? ([], false)
+                let total: Int
+                if let ids {
+                    total = ids.count
+                } else {
+                    let allPage = (try? await unifiedSearch.browseLibrary(space: countSpace, query: "", offset: 0, limit: 500, fileIDs: nil)) ?? ([], false)
+                    total = allPage.0.count
+                }
+                let papers = space.isPrivate ? [] : page.0.filter { !$0.isICloudOffloaded }.prefix(3).map(\.fileID)
+                folders.append([
+                    "id": space.id,
+                    "name": space.name,
+                    "kind": "smart",
+                    "icon": space.icon,
+                    "color": space.colorName,
+                    "fileCount": total,
+                    "dueNote": dueNote(for: ids, space: space) as Any,
+                    "isPrivate": space.isPrivate,
+                    "paperIDs": Array(papers)
+                ])
+            }
+
+            for s in smarts where s.id == "on-the-go" || s.id == "receipts" {
+                await appendSmart(s)
+            }
+            for c in mine {
+                let members = CollectionStore(database: database).members(of: c.id).filter(\.isAvailable)
+                let memberIDs = Set(members.map(\.fileID))
+                let papers = members.filter { !$0.isICloudOffloaded }.prefix(3).map(\.fileID)
+                folders.append([
+                    "id": c.id,
+                    "name": c.name,
+                    "kind": "mine",
+                    "icon": c.icon,
+                    "color": c.color,
+                    "fileCount": members.count,
+                    "dueNote": dueNote(for: memberIDs, space: nil) as Any,
+                    "isPrivate": false,
+                    "paperIDs": Array(papers)
+                ])
+            }
+            for s in smarts where s.id != "on-the-go" && s.id != "receipts" {
+                await appendSmart(s)
+            }
+            sendJSON(connection, object: ["folders": folders])
+
+        case ("GET", "/api/folders/items"):
+            guard let id = queryItems.first(where: { $0.name == "id" })?.value else {
+                sendJSON(connection, status: "400 Bad Request", object: ["error": "id is required"])
+                return
+            }
+            let offset = max(0, Int(queryItems.first(where: { $0.name == "offset" })?.value ?? "0") ?? 0)
+            let limit = max(1, min(120, Int(queryItems.first(where: { $0.name == "limit" })?.value ?? "40") ?? 40))
+            let space: SmartSpace
+            let scopeIDs: Set<String>?
+            if id == "on-the-go" {
+                space = SmartSpace(id: "all", name: "Important papers", isBuiltIn: true)
+                scopeIDs = Set(SmartSpace.importantPaperFileIDs(database: database))
+            } else if let builtIn = SmartSpace.builtIns.first(where: { $0.id == id }) {
+                space = builtIn
+                scopeIDs = nil
+            } else {
+                space = SmartSpace(id: "all", name: "Folder", isBuiltIn: true)
+                scopeIDs = Set(CollectionStore(database: database).members(of: id).filter(\.isAvailable).map(\.fileID))
+            }
+            let (hits, hasMore) = (try? await unifiedSearch.browseLibrary(space: space, query: "", offset: offset, limit: limit, fileIDs: scopeIDs)) ?? ([], false)
+            let items = hits.map { hit -> [String: Any] in
+                [
+                    "fileID": hit.fileID,
+                    "fileName": hit.fileName,
+                    "path": hit.path,
+                    "ext": hit.ext,
+                    "snippet": hit.snippet,
+                    "pageNumber": hit.pageNumber as Any,
+                    "category": hit.category,
+                    "isICloudOffloaded": hit.isICloudOffloaded,
+                    "modifiedAt": hit.modifiedAt
+                ]
+            }
+            sendJSON(connection, object: ["id": id, "items": items, "hasMore": hasMore])
+
+        case ("GET", "/api/thumbnail"):
+            guard let fileID = queryItems.first(where: { $0.name == "id" })?.value else {
+                sendJSON(connection, status: "400 Bad Request", object: ["error": "id is required"])
+                return
+            }
+            let reqSize = Int(queryItems.first(where: { $0.name == "size" })?.value ?? "320") ?? 320
+            let maxSide = max(64, min(320, reqSize))
+            let essentialIDs = Set(SmartSpace.importantPaperFileIDs(database: database))
+            guard !essentialIDs.contains(fileID) else {
+                sendJSON(connection, status: "404 Not Found", object: ["error": "Thumbnail hidden for privacy"])
+                return
+            }
+            let row: (String, String, Int64)? = try? await database.queue.read { db in
+                guard let r = try Row.fetchOne(db, sql: """
+                    SELECT current_path, COALESCE(file_extension, '') AS ext, COALESCE(is_icloud_offloaded, 0) AS offloaded
+                    FROM files WHERE id = ? AND is_deleted = 0
+                    """, arguments: [fileID]) else { return nil }
+                return (r["current_path"], r["ext"], r["offloaded"])
+            }
+            guard let (filePath, rawExt, offloaded) = row, offloaded == 0, FileManager.default.fileExists(atPath: filePath) else {
+                sendJSON(connection, status: "404 Not Found", object: ["error": "Thumbnail not available"])
+                return
+            }
+            let thumbDir = supportDir.appendingPathComponent("thumbnails", isDirectory: true)
+            try? FileManager.default.createDirectory(at: thumbDir, withIntermediateDirectories: true)
+            let safeID = fileID.replacingOccurrences(of: "/", with: "_")
+            let cachedURL = thumbDir.appendingPathComponent("\(safeID)-\(maxSide).jpg")
+            let jpegData: Data?
+            if let existing = try? Data(contentsOf: cachedURL), !existing.isEmpty {
+                jpegData = existing
+            } else {
+                jpegData = Self.renderThumbnailJPEG(path: filePath, ext: rawExt.lowercased(), maxSide: maxSide)
+                if let jpegData {
+                    try? jpegData.write(to: cachedURL, options: .atomic)
+                }
+            }
+            guard let jpegData else {
+                sendJSON(connection, status: "404 Not Found", object: ["error": "Thumbnail not available"])
+                return
+            }
+            send(connection, status: "200 OK", contentType: "image/jpeg", body: jpegData)
 
         case ("GET", "/api/collections/items"):
             guard let id = queryItems.first(where: { $0.name == "id" })?.value else {
@@ -921,6 +1080,36 @@ final class CompanionServer: @unchecked Sendable {
         connection.send(content: payload, completion: .contentProcessed { _ in
             connection.cancel()
         })
+    }
+
+    private static func renderThumbnailJPEG(path: String, ext: String, maxSide: Int) -> Data? {
+        let url = URL(fileURLWithPath: path)
+        let cgImage: CGImage?
+        if ext == "pdf" {
+            guard let page = PDFDocument(url: url)?.page(at: 0) else { return nil }
+            let box = page.bounds(for: .cropBox)
+            let scale = min(CGFloat(maxSide) / max(box.width, 1), CGFloat(maxSide) / max(box.height, 1))
+            let size = NSSize(width: max(1, box.width * scale), height: max(1, box.height * scale))
+            let image = page.thumbnail(of: size, for: .cropBox)
+            var rect = NSRect(origin: .zero, size: image.size)
+            cgImage = image.cgImage(forProposedRect: &rect, context: nil, hints: nil)
+        } else if ["png", "jpg", "jpeg", "heic", "webp", "gif", "tiff"].contains(ext) {
+            guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            let opts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxSide,
+                kCGImageSourceCreateThumbnailWithTransform: true
+            ]
+            cgImage = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+        } else {
+            return nil
+        }
+        guard let cgImage else { return nil }
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, cgImage, [kCGImageDestinationLossyCompressionQuality: 0.78] as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return data as Data
     }
 
     private static func mimeType(for fileName: String) -> String {

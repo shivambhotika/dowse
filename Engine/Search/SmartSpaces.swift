@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 
 /// A dynamic, auto-updating collection inspired by mymind's Smart Spaces.
 /// Zero manual filing: every space compiles down to fast predicates over indexed files.
@@ -6,6 +7,7 @@ public struct SmartSpace: Codable, Identifiable, Equatable, Sendable {
     public var id: String
     public var name: String
     public var icon: String
+    public var colorName: String
     public var extensions: [String]
     public var keywords: [String]
     public var maxAgeDays: Int?
@@ -14,7 +16,8 @@ public struct SmartSpace: Codable, Identifiable, Equatable, Sendable {
     public init(
         id: String = UUID().uuidString,
         name: String,
-        icon: String = "sparkles",
+        icon: String = "folder",
+        colorName: String = "blue",
         extensions: [String] = [],
         keywords: [String] = [],
         maxAgeDays: Int? = nil,
@@ -23,11 +26,32 @@ public struct SmartSpace: Codable, Identifiable, Equatable, Sendable {
         self.id = id
         self.name = name
         self.icon = icon
+        self.colorName = colorName
         self.extensions = extensions
         self.keywords = keywords
         self.maxAgeDays = maxAgeDays
         self.isBuiltIn = isBuiltIn
     }
+
+    /// Document categories shown in **Important papers** and `/api/essentials`.
+    public static let essentialCategories: [String] = ["id_proof", "credentials", "bank_doc", "travel"]
+
+    /// File IDs matching `essentialCategories` in `file_entities`, so `Important papers`
+    /// uses the exact same source of truth as `/api/essentials`.
+    public static func importantPaperFileIDs(database: BrainDatabase) -> [String] {
+        (try? database.queue.read { db in
+            let placeholders = essentialCategories.map { _ in "?" }.joined(separator: ",")
+            return try String.fetchAll(db, sql: """
+                SELECT DISTINCT f.id
+                FROM files f
+                JOIN file_entities d ON d.file_id = f.id AND d.entity_type = 'doc_type'
+                WHERE f.is_deleted = 0 AND d.category IN (\(placeholders))
+                ORDER BY f.modified_at DESC
+                """, arguments: StatementArguments(essentialCategories))
+        }) ?? []
+    }
+
+    public var isPrivate: Bool { id == "on-the-go" }
 
     public func matches(fileName: String, ext: String, previewText: String?, modifiedAt: TimeInterval, now: TimeInterval = Date().timeIntervalSince1970) -> Bool {
         if let maxAgeDays {
@@ -52,19 +76,22 @@ public struct SmartSpace: Codable, Identifiable, Equatable, Sendable {
             id: "all",
             name: "Everything",
             icon: "square.grid.2x2",
+            colorName: "gray",
             isBuiltIn: true
         ),
         SmartSpace(
             id: "on-the-go",
-            name: "On-the-Go",
-            icon: "iphone",
+            name: "Important papers",
+            icon: "shield",
+            colorName: "blue",
             keywords: ["1password", "emergency", "passport", "visa", "ticket", "boarding", "invoice", "receipt", "contract", "lease", "tax", "aadhaar", "pan", "bank", "insurance", "warranty", "medical"],
             isBuiltIn: true
         ),
         SmartSpace(
             id: "receipts",
             name: "Receipts",
-            icon: "doc.text.magnifyingglass",
+            icon: "receipt",
+            colorName: "orange",
             keywords: ["receipt", "invoice", "bill", "gst", "payment", "order", "total"],
             isBuiltIn: true
         ),
@@ -72,6 +99,7 @@ public struct SmartSpace: Codable, Identifiable, Equatable, Sendable {
             id: "screenshots",
             name: "Screenshots",
             icon: "camera.viewfinder",
+            colorName: "purple",
             extensions: ["png", "jpg", "jpeg", "heic"],
             keywords: ["screenshot", "screen shot", "cleanshot"],
             isBuiltIn: true
@@ -80,6 +108,7 @@ public struct SmartSpace: Codable, Identifiable, Equatable, Sendable {
             id: "pdfs",
             name: "PDFs",
             icon: "doc.richtext",
+            colorName: "red",
             extensions: ["pdf"],
             isBuiltIn: true
         ),
@@ -87,13 +116,15 @@ public struct SmartSpace: Codable, Identifiable, Equatable, Sendable {
             id: "recent-7d",
             name: "Last 7 days",
             icon: "clock",
+            colorName: "green",
             maxAgeDays: 7,
             isBuiltIn: true
         ),
         SmartSpace(
             id: "code-specs",
-            name: "Code & Specs",
+            name: "Code",
             icon: "chevron.left.forwardslash.chevron.right",
+            colorName: "gray",
             extensions: ["swift", "py", "ts", "tsx", "js", "rs", "go", "kt", "sql", "md", "json", "yaml", "yml", "toml"],
             isBuiltIn: true
         )

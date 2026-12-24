@@ -8,6 +8,17 @@ public struct FileCollection: Identifiable, Equatable, Sendable {
     public let name: String
     public let sortOrder: Int
     public let fileCount: Int
+    public let color: String
+    public let icon: String
+
+    public init(id: String, name: String, sortOrder: Int, fileCount: Int, color: String = "blue", icon: String = "folder") {
+        self.id = id
+        self.name = name
+        self.sortOrder = sortOrder
+        self.fileCount = fileCount
+        self.color = color
+        self.icon = icon
+    }
 }
 
 public struct CollectionMember: Identifiable, Equatable, Sendable {
@@ -50,17 +61,47 @@ public struct CollectionStore: Sendable {
     }
 
     @discardableResult
-    public func create(name: String) -> FileCollection? {
+    public func create(name: String, color: String = "teal", icon: String = "folder") -> FileCollection? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let id = UUID().uuidString
         let now = Date().timeIntervalSince1970
         let order: Int = (try? database.write { db in
             let next = ((try Int.fetchOne(db, sql: "SELECT MAX(sort_order) FROM collections")) ?? -1) + 1
-            try db.execute(sql: "INSERT INTO collections (id, name, sort_order, created_at) VALUES (?, ?, ?, ?)", arguments: [id, trimmed, next, now])
+            try db.execute(
+                sql: "INSERT INTO collections (id, name, sort_order, created_at, color, icon) VALUES (?, ?, ?, ?, ?, ?)",
+                arguments: [id, trimmed, next, now, color, icon]
+            )
             return next
         }) ?? 0
-        return FileCollection(id: id, name: trimmed, sortOrder: order, fileCount: 0)
+        return FileCollection(id: id, name: trimmed, sortOrder: order, fileCount: 0, color: color, icon: icon)
+    }
+
+    public func updateAppearance(id: String, color: String? = nil, icon: String? = nil) {
+        _ = try? database.write { db in
+            if let color {
+                try db.execute(sql: "UPDATE collections SET color = ? WHERE id = ?", arguments: [color, id])
+            }
+            if let icon {
+                try db.execute(sql: "UPDATE collections SET icon = ? WHERE id = ?", arguments: [icon, id])
+            }
+        }
+    }
+
+    public func restore(id: String, name: String, sortOrder: Int, color: String, icon: String, fileIDs: [String]) {
+        let now = Date().timeIntervalSince1970
+        _ = try? database.write { db in
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO collections (id, name, sort_order, created_at, color, icon) VALUES (?, ?, ?, ?, ?, ?)",
+                arguments: [id, name, sortOrder, now, color, icon]
+            )
+            for fid in fileIDs {
+                try db.execute(
+                    sql: "INSERT OR IGNORE INTO collection_items (collection_id, file_id, added_at) VALUES (?, ?, ?)",
+                    arguments: [id, fid, now]
+                )
+            }
+        }
     }
 
     public func rename(id: String, to name: String) {
@@ -101,13 +142,20 @@ public struct CollectionStore: Sendable {
     public func list() -> [FileCollection] {
         (try? database.queue.read { db in
             try Row.fetchAll(db, sql: """
-                SELECT c.id, c.name, c.sort_order, COUNT(ci.file_id) AS cnt
+                SELECT c.id, c.name, c.sort_order, c.color, c.icon, COUNT(ci.file_id) AS cnt
                 FROM collections c
                 LEFT JOIN collection_items ci ON ci.collection_id = c.id
                 GROUP BY c.id
                 ORDER BY c.sort_order ASC, c.created_at ASC
                 """).map { row in
-                FileCollection(id: row["id"], name: row["name"], sortOrder: row["sort_order"], fileCount: row["cnt"])
+                FileCollection(
+                    id: row["id"],
+                    name: row["name"],
+                    sortOrder: row["sort_order"],
+                    fileCount: row["cnt"],
+                    color: (row["color"] as String?) ?? "blue",
+                    icon: (row["icon"] as String?) ?? "folder"
+                )
             }
         }) ?? []
     }

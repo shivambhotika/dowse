@@ -218,6 +218,10 @@ public final class BrainDatabase: @unchecked Sendable {
                 """)
             try db.execute(sql: "CREATE INDEX IF NOT EXISTS idx_files_entity_version ON files(is_deleted, entity_rules_version, modified_at);")
         }
+        migrator.registerMigration("schema-v13-folder-appearance") { db in
+            try db.execute(sql: "ALTER TABLE collections ADD COLUMN color TEXT NOT NULL DEFAULT 'blue';")
+            try db.execute(sql: "ALTER TABLE collections ADD COLUMN icon TEXT NOT NULL DEFAULT 'folder';")
+        }
         try migrator.migrate(queue)
     }
 

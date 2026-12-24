@@ -68,3 +68,21 @@
 | 4 | Primary gold capsule button with `DowseMotion.press` on iOS | Done | Updated `PrimaryGoldButtonStyle` in `MobileTheme.swift` to `Capsule()` `#E5B84B` / `#1A1408` with `DowseMotion.press` | Compiles cleanly | `Companion/iOS/DowseMobile/MobileTheme.swift` |
 | 5 | Replace `MobileTheme.hapticLight()` with `sensoryFeedback` | Done | Removed `MobileTheme.hapticLight()`; added `.sensoryFeedback(.impact(weight: .light), ...)` and `.sensoryFeedback(.success, ...)` in `PairingViews.swift` | Compiles cleanly; zero remaining `hapticLight` calls | `PairingViews.swift` |
 | 6 | Visual & runtime verification of animations, haptics, and accessibility states | Not checked | Not run on simulator/emulator/live Mac window yet | Will check in Part 11 | — |
+
+## Part 3: Glass Folders & Library
+
+### Not finished or not checked
+- **Mac `LibraryBrowserView` refactor:** Not yet split out of `App/MainWindowViews.swift` or switched to `GlassFolder` tiles, inline New Folder rename, folder context menus, drag-drop `NSHapticFeedbackManager.alignment`, and multi-select bottom bar.
+- **Phone-side thumbnail client & 32 MB / 100 MB cache:** Server `GET /api/thumbnail` is built, but iOS/Android clients are not yet fetching/caching thumbnails or clearing them on Disconnect.
+- **Visual checks against `mac-library`, `iphone-library`, `android-library`:** Not checked yet (Part 11).
+
+### Checklist
+| # | Item | Status | What was done / pressed | What happened | Test / Evidence |
+|---|---|---|---|---|---|
+| 1 | Rename `On-the-Go` → `Important papers` (same id) & `Code & Specs` → `Code` with v1 colors & icons | Done | Updated `SmartSpaces.swift` (`colorName`, `isPrivate`, `importantPaperFileIDs(database:)`) | Compiles cleanly across all Swift targets | `swift build` (20.39s) |
+| 2 | Persist custom folder `color` & `icon` in new migration | Done | Added `schema-v13-folder-appearance` in `BrainDatabase.swift`; added `color`/`icon`, `updateAppearance`, `restore` in `CollectionStore` | Compiles cleanly | `Engine/Search/CollectionsAndShelf.swift` |
+| 3 | `GET /api/folders` | Done | Added endpoint in `CompanionServer.swift` (ordered Important papers, Receipts, user folders, Screenshots, PDFs, Last 7 days, Code; `dueNote`, `isPrivate`, `paperIDs` empty for private) | Compiles cleanly | `DowseServer/CompanionServer.swift` |
+| 4 | `GET /api/folders/items` | Done | Added endpoint backed by `UnifiedSearch.browseLibrary` with `offset`, `limit`, `hasMore` | Compiles cleanly | `DowseServer/CompanionServer.swift` |
+| 5 | `GET /api/thumbnail` | Done | Added bearer-authed JPEG ≤320 endpoint cached in `supportDir/thumbnails`; 404 for missing, iCloud offloaded, or Important papers | Compiles cleanly | `DowseServer/CompanionServer.swift` |
+| 6 | Mac `LibraryBrowserView` glass folder UI & refactor | Not done | Pending dedicated SwiftUI refactor | — | `App/MainWindowViews.swift:670` |
+| 7 | Phone thumbnail cache & `GlassFolder` library screens | Not done | Pending iOS/Android screen updates | — | Parts 8–9 |
