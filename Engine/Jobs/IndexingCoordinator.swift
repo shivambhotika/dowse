@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 
 /// Coordinates the indexing pipeline: initial recency-first scan of granted roots,
 /// watcher events, the durable job queue and the throttle. The worker loop is
@@ -239,7 +240,12 @@ public final class IndexingCoordinator: @unchecked Sendable {
             if isDirectory.boolValue {
                 continue
             }
-            _ = try identityStore.flagNeedsReindexIfChanged(at: url)
+            if try identityStore.flagNeedsReindexIfChanged(at: url),
+               let fileID: String = try? database.queue.read({ db in
+                   try String.fetchOne(db, sql: "SELECT id FROM files WHERE current_path = ? AND is_deleted = 0 LIMIT 1", arguments: [path])
+               }) {
+                FilePrivacyStore(database: database).markUnchecked(fileID: fileID)
+            }
             let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate?.timeIntervalSince1970) ?? now
             _ = try jobQueue.enqueueUnique(
                 type: .indexFile,

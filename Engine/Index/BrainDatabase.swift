@@ -237,6 +237,20 @@ public final class BrainDatabase: @unchecked Sendable {
                 CREATE INDEX IF NOT EXISTS idx_received_items_time ON received_items(received_at DESC);
                 """)
         }
+        migrator.registerMigration("schema-v15-file-privacy") { db in
+            try db.execute(sql: """
+                CREATE TABLE IF NOT EXISTS file_privacy (
+                    file_id TEXT PRIMARY KEY NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+                    is_private INTEGER NOT NULL DEFAULT 1,
+                    reason TEXT NOT NULL DEFAULT 'unchecked',
+                    rules_version INTEGER NOT NULL DEFAULT 0,
+                    user_override INTEGER,
+                    updated_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_file_privacy_lookup ON file_privacy(is_private, rules_version);
+                CREATE INDEX IF NOT EXISTS idx_file_privacy_override ON file_privacy(user_override);
+                """)
+        }
         try migrator.migrate(queue)
     }
 

@@ -53,7 +53,7 @@ public struct SearchEngine: Sendable {
         try search(parsed: ParsedQuery(freeText: ""), limit: limit)
     }
 
-    public func search(parsed: ParsedQuery, limit: Int = 24) throws -> [FileSearchResult] {
+    public func search(parsed: ParsedQuery, limit: Int = 24, excludePrivateForAI: Bool = false) throws -> [FileSearchResult] {
         let terms = parsed.freeText.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         let expandedGroups = terms.map { Self.spellingVariants(for: $0) }
         let matchQuery = expandedGroups
@@ -88,6 +88,11 @@ public struct SearchEngine: Sendable {
         if let before = parsed.modifiedBefore {
             extraFilters.append("files.modified_at < ?")
             extraArgs += [before]
+        }
+        if excludePrivateForAI {
+            let privacy = FilePrivacy.sqlVisibleToAIClause(fileAlias: "files")
+            extraFilters.append(privacy.sql)
+            extraArgs += privacy.args
         }
         filters.append(contentsOf: extraFilters)
         arguments += extraArgs

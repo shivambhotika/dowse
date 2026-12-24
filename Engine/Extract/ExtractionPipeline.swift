@@ -58,6 +58,21 @@ public final class ExtractionPipeline: @unchecked Sendable {
         }
         // Unsupported types are name-only entries, still searchable and openable.
 
+        // 2b. Remove secret values (private keys, tokens, labeled passwords, recovery codes)
+        // BEFORE chunking, so values never enter chunks, FTS, embeddings, dates, or answers.
+        var foundSecret = false
+        segments = segments.map { seg in
+            let res = SecretRedactor.redact(text: seg.text, fileExtension: ext)
+            if res.foundSecret { foundSecret = true }
+            return TextSegment(
+                text: res.text,
+                pageNumber: seg.pageNumber,
+                lineStart: seg.lineStart,
+                lineEnd: seg.lineEnd,
+                mediaTimestampMs: seg.mediaTimestampMs
+            )
+        }
+
         let chunks = chunker.chunk(segments: segments)
 
         // 3. Lazy hash (feeds exact-duplicate detection); large-file hashing is chunked internally.
@@ -97,6 +112,20 @@ public final class ExtractionPipeline: @unchecked Sendable {
                 _ = DatedFactStore(database: database).refreshFile(id: fileID)
                 NotificationCenter.default.post(name: Notification.Name("dowse.datesUpdated"), object: nil)
             }
+            // Update file_privacy for every extracted file (preserving any user_override).
+            let combinedText = chunks.prefix(8).map(\.text).joined(separator: "\n")
+            let docCategory: String = (try? await database.queue.read { db in
+                try String.fetchOne(db, sql: "SELECT category FROM file_entities WHERE file_id = ? AND entity_type = 'doc_type' LIMIT 1", arguments: [fileID])
+            }) ?? "other"
+            FilePrivacyStore(database: database).updateFile(
+                fileID: fileID,
+                fileName: url.lastPathComponent,
+                path: url.path,
+                ext: ext,
+                category: docCategory,
+                text: combinedText,
+                foundSecret: foundSecret
+            )
         }
     }
 

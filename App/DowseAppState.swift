@@ -203,9 +203,11 @@ public final class DowseAppState: ObservableObject {
         // Backfill structured document categories, OCR/PDF entities, added_at, and iCloud cache asynchronously under a lease.
         let indexer = self.unifiedSearch.entityIndexer
         let identity = FileIdentityStore(database: self.database)
+        let privacyDB = self.database
         let owner = "dowse-app-\(ProcessInfo.processInfo.processIdentifier)"
         Task.detached(priority: .utility) {
             await indexer.runStartupBackfills(owner: owner)
+            _ = await FilePrivacyStore(database: privacyDB).recheckExistingFilesAsync(owner: owner)
             while identity.backfillAddedAt(batchSize: 100) > 0 {
                 await Task.yield()
             }
@@ -324,6 +326,17 @@ public final class DowseAppState: ObservableObject {
     public func recordInteraction(fileID: String, action: PersonalMemoryStore.Action) {
         guard !query.isEmpty else { return }
         unifiedSearch.memory.record(query: query, fileID: fileID, action: action)
+    }
+
+    public func isHiddenFromAI(fileID: String) -> Bool {
+        FilePrivacyStore(database: database).isPrivateForAI(fileID: fileID)
+    }
+
+    public func toggleHideFromAI(fileID: String) {
+        let store = FilePrivacyStore(database: database)
+        let hide = !store.isPrivateForAI(fileID: fileID)
+        store.setUserOverride(fileID: fileID, isPrivate: hide)
+        showToast(hide ? "Hidden from AI tools" : "Allowed for AI tools")
     }
 
     public func showToast(_ message: String) {

@@ -80,11 +80,11 @@ public struct HybridSearch: Sendable {
     /// noise by design — they exercise the plumbing but cannot measure semantic quality,
     /// and RRF noise from a meaningless leg only destroys lexical precision. Real
     /// embedding quality is measured when the model integration lands.
-    public func search(parsed: ParsedQuery, limit: Int = 20, includeVectorLeg: Bool = true) async throws -> (results: [Result], timings: Timings) {
+    public func search(parsed: ParsedQuery, limit: Int = 20, includeVectorLeg: Bool = true, excludePrivateForAI: Bool = false) async throws -> (results: [Result], timings: Timings) {
         let query = parsed.freeText
         var timings = Timings()
         let lexicalStart = Date()
-        let lexical = try lexicalSearch(query: query, limit: limit * 2, filters: parsed)
+        let lexical = try lexicalSearch(query: query, limit: limit * 2, filters: parsed, excludePrivateForAI: excludePrivateForAI)
         timings.lexicalMs = Date().timeIntervalSince(lexicalStart) * 1000
 
         let vectorStart = Date()
@@ -107,7 +107,7 @@ public struct HybridSearch: Sendable {
 
     /// FTS over chunk text with type, folder, and date filters pushed into SQL before LIMIT
     /// so narrow filters never lose matching files behind unrelated higher-ranked hits.
-    private func lexicalSearch(query: String, limit: Int, filters: ParsedQuery) throws -> [(chunkID: String, rank: Int)] {
+    private func lexicalSearch(query: String, limit: Int, filters: ParsedQuery, excludePrivateForAI: Bool = false) throws -> [(chunkID: String, rank: Int)] {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else {
             return []
@@ -135,6 +135,11 @@ public struct HybridSearch: Sendable {
         if let before = filters.modifiedBefore {
             filterClauses.append("f.modified_at < ?")
             filterArgs += [before]
+        }
+        if excludePrivateForAI {
+            let privacy = FilePrivacy.sqlVisibleToAIClause(fileAlias: "f")
+            filterClauses.append(privacy.sql)
+            filterArgs += privacy.args
         }
         let whereSQL = filterClauses.joined(separator: " AND ")
 

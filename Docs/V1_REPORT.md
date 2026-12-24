@@ -180,3 +180,41 @@
 | 2 | Unsigned installer DMG smoke test | Not done | Pending release build + DMG packaging | — | — |
 | 3 | Store screenshots (Mac/iPhone/Android × 6) | Not done | Requires live visual captures from simulator/emulator/Mac app | — | — |
 | 4 | Write `Docs/RELEASE_STEPS.md` | Done | Documented numbered user-only steps (Developer ID, notary profile, App Group, device tests, Play key, PR) | Written | `Docs/RELEASE_STEPS.md` |
+
+---
+
+## HELIUM_PROMPT_6 — Step 1: Private Files Stay Private
+
+### Not finished or not checked
+- **Visual/interactive click-through of Settings > Agents toggle/dialog and the `Hide from AI Tools` menu item in the running Mac app:** Compiled and wired in `App/SettingsViews.swift`, `App/SearchPageView.swift`, `App/MainWindowViews.swift`, `App/DowseApp.swift`, and `AppUI/CommandBar.swift`, **not yet clicked or screenshotted in the running window** (marked **Not checked** below; will be verified with screenshots in Step 2).
+- **Extraction speed delta benchmark (>10% check on 20k real-format files):** Not benchmarked on a 20k-file corpus yet; eval-scale `indexing-seconds=16.72s` (previous baseline: `23.15s`, `20.99s`).
+- **UI button for `••••` redacted answer ("Dowse doesn't keep passwords. Open the file to see it." + Open File):** Implemented in `AgentDataReader.ask` (`SecretRedactor.redactedAnswerMessage`), **not yet wired in Mac/phone Ask answer card views** (will verify in Steps 2–4).
+- **Live phone server check with `"wifi password"` on iPhone/Android:** Confirmed in `UnifiedSearch` (redacted `••••` in chunks & raw DB/`-wal`), **not yet checked in the running phone UI**.
+
+### Checklist
+| # | Item | Status | What was done / pressed | What happened | Test / Evidence |
+|---|---|---|---|---|---|
+| 1.2a | `Engine/Search/FilePrivacy.swift` + `schema-v15-file-privacy` | Done | Added migration (`file_privacy` table + lookup/override indexes), `FilePrivacy`, and `FilePrivacyStore` | Unchecked/stale files default private; `user_override` wins both ways across moves/renames | `Step1PrivacyTests.realDowseMCPPrivacyEndToEnd` |
+| 1.2b | Text-sign classifier covers all file types (screenshots, `.md`, `.txt`) without changing `DocumentClassifier` | Done | Added `FilePrivacy.classifyTextSigns(text:)` (≥2 strong signs) | Passport screenshot & recovery `.md` flagged private | `Step1PrivacyTests.realDowseMCPPrivacyEndToEnd` |
+| 1.2c | Changed files reset to unchecked; background backfill ≤100 rows using startup lease | Done | Wired `markUnchecked` in `IndexingCoordinator.handleWatcherEvents` and `recheckExistingFilesAsync` in `DowseAppState` & `CompanionServer` | Existing rows checked & scrubbed in batches of ≤100 | `Step1PrivacyTests.rawDatabaseBytesHaveZeroSecrets` |
+| 1.3a | `SecretRedactor` runs in `ExtractionPipeline` before `chunker.chunk` | Done | Added `Engine/Search/SecretRedactor.swift`, wired before chunking (covers Spotlight + all extractors) | Replaces only secret values with `••••`; preserves words & newlines | `Step1PrivacyTests.thirtySecretsAndSixtyOrdinaryTexts` (30/30 caught, 0/60 false positives) |
+| 1.3b | Existing DB + `-wal` bytes scrubbed of old secrets | Done | `recheckExistingFilesAsync` updates chunks, deletes stale vectors, refreshes `dated_facts`, rebuilds `chunks_fts`, sets `secure_delete = ON`, checkpoints WAL & runs `VACUUM` | Zero raw-byte matches in DB or `-wal` | `Step1PrivacyTests.rawDatabaseBytesHaveZeroSecrets` |
+| 1.4a | Single door `Engine/MCP/AgentDataReader.swift`; `DowseMCP/main.swift` has no SQL / `UnifiedSearch` | Done | Created `AgentDataReader`, rewrote `DowseMCP/main.swift` | Static test asserts zero `GRDB`, SQL keywords, or `UnifiedSearch` | `Step1PrivacyTests.dowseMCPUsesOnlyAgentDataReader` |
+| 1.4b | `UnifiedSearch`, `SearchEngine`, `HybridSearch` exclude private files in SQL before `LIMIT` | Done | Added `excludePrivateForAI` using `FilePrivacy.sqlVisibleToAIClause` | Searching `"budget"` with limit 10 returns all 10 ordinary files despite 6 better-matching private files | `Step1PrivacyTests.realDowseMCPPrivacyEndToEnd` |
+| 1.4c | Neutral responses (`"Dowse has no text for that file."`), live setting read, audit `"Left out N private files"` | Done | Implemented in `AgentDataReader` across `search`, `ask`, `get_file_text`, `list_recent`, `get_project_context`, `propose_move`, `propose_trash` | Private & missing return identical message; live toggle takes effect without restart; audit never logs private names | `Step1PrivacyTests.realDowseMCPPrivacyEndToEnd`, `realBuiltDowseMCPBinary` |
+| 1.4d | Tool descriptions include privacy note once | Done | Added `AgentDataReader.privacyDescriptionNote` to read tool descriptions in `DowseMCP/main.swift` | Verified over stdio `tools/list` on real built binary | `Step1PrivacyTests.realBuiltDowseMCPBinary` |
+| 1.5a | Settings > Agents switch + helper copy + Allow/Cancel confirm dialog (Cancel default) | Not checked | Added to `MCPSettingsTab` in `App/SettingsViews.swift` | Compiles cleanly; not yet clicked/screenshotted in live app | `App/SettingsViews.swift` |
+| 1.5b | File menu `Hide from AI Tools` (with checkmark) in Library, Search, Command Bar | Not checked | Added to `SearchPageView`, `MainWindowViews` (3 menus), `CommandBar`, `DowseApp` | Compiles cleanly; not yet clicked/screenshotted in live app | `App/SearchPageView.swift`, `App/MainWindowViews.swift`, `AppUI/CommandBar.swift` |
+| 1.6 | Real built `dowse-mcp` binary test over stdio JSON-RPC | Done | Spawned `~/.cache/dowse-newlook/debug/dowse-mcp --db <temp>` | Hides `scan_004.pdf`, shows `plan.md`, neutral `get_file_text`, neutral `propose_move`, privacy note in `tools/list` | `Step1PrivacyTests.realBuiltDowseMCPBinary` (0.679s) |
+
+### Test & Build Results
+- **Mac (`swift build --scratch-path ~/.cache/dowse-newlook`):** **Build complete (15.05s)**, `dowse-mcp` rebuilt cleanly (1.59s).
+- **Mac (`swift test --scratch-path ~/.cache/dowse-newlook --filter Step1PrivacyTests`):** **5/5 passed in 0.679s** (initial run had 1 doc-comment match in static source guard — reworded comment in `DowseMCP/main.swift` and re-ran).
+- **Mac full suite (`swift test --scratch-path ~/.cache/dowse-newlook`):** **`237 tests in 41 suites passed after 21.281 seconds`**.
+  - `NetworkGate` & `ActionLedger` audits: **passed**.
+  - `hybrid-search-latency`: **`p50=22.86ms`, `p95=25.10ms` (`n=50`)**.
+  - `Registering 10000 files stays fast`: **passed**.
+  - `Eval harness`: `top5=187/200 (0.935)`, `pdf-pages: 27/27`, `ask: cite=33/35 (0.943), uncited-violations=0`, `ask-abstain: 15/15 (1.0)`, `do: 28/30 (0.933), out-of-scope=0`, `indexing-seconds=16.72s`, `search-p50=1.10ms`, `p95=1.41ms`.
+
+### Steps only the user can do
+- None required for Step 1.

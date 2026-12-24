@@ -751,6 +751,7 @@ public struct ActionPanelItem: Identifiable, Sendable {
         ActionPanelItem(id: "reveal", title: "Show in Finder", keycap: "⌘↵", isDestructive: false, isDividerBefore: false),
         ActionPanelItem(id: "quicklook", title: "Quick Look", keycap: "→", isDestructive: false, isDividerBefore: false),
         ActionPanelItem(id: "copypath", title: "Copy path", keycap: "⌥⌘C", isDestructive: false, isDividerBefore: false),
+        ActionPanelItem(id: "hidefromai", title: "Hide from AI Tools", keycap: "", isDestructive: false, isDividerBefore: true),
         ActionPanelItem(id: "ask", title: "Ask about this file", keycap: nil, isDestructive: false, isDividerBefore: false),
         ActionPanelItem(id: "shelf", title: "Add to Shelf", keycap: nil, isDestructive: false, isDividerBefore: false),
         ActionPanelItem(id: "protect", title: "Protect This Folder", keycap: nil, isDestructive: false, isDividerBefore: false),

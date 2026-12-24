@@ -27,7 +27,15 @@ Living log of code changes, commits, verification results, and open items.
 
 ## Commit History on `v1` (Most Recent First)
 
-### Current commit (`v1`) — Documentation deep-update
+### Current commit (`v1`) — Prompt 6 Step 1: Private files stay private
+- Added `schema-v15-file-privacy`, `Engine/Search/SecretRedactor.swift`, `Engine/Search/FilePrivacy.swift`, and `Engine/MCP/AgentDataReader.swift`.
+- Wired `SecretRedactor` into `ExtractionPipeline` before chunking; added `excludePrivateForAI` SQL filtering before `LIMIT` in `SearchEngine`, `HybridSearch`, `SemanticConcepts.findFileIDs`, and `UnifiedSearch`.
+- Rewrote `DowseMCP/main.swift` to route exclusively through `AgentDataReader` (zero `GRDB`, SQL, or direct `UnifiedSearch`).
+- Wired `Settings > Agents` toggle + confirmation dialog (`App/SettingsViews.swift`), `Hide from AI Tools` menus (`SearchPageView`, `MainWindowViews`, `CommandBar`, `DowseApp`), `markUnchecked` on watcher change (`IndexingCoordinator`), and leased `recheckExistingFilesAsync` at startup (`DowseAppState`, `CompanionServer`).
+- Added `Tests/EngineTests/Step1PrivacyTests.swift` (5 tests including real built `dowse-mcp` binary, 30 secrets / 60 ordinary texts, raw DB + `-wal` byte scan).
+- **Verified:** `swift test --scratch-path ~/.cache/dowse-newlook` — **237 tests in 41 suites passed in 21.281s** (`hybrid-search-latency p50=22.86ms p95=25.10ms`).
+
+### `aff9955` — 2026-12-25 (`v1`) — Documentation deep-update
 - Rewrote/expanded `AGENTS.md`, `README.md`, `Companion/README.md`, `Docs/DESIGN.md` (Section 8: v1 Design System), and `Docs/CHANGES_LOG.md` to accurately reflect `v1` architecture, migrations `schema-v1`..`schema-v14`, all REST endpoints, exact test counts, and honest remaining gaps.
 
 ### `23bc315` — 2026-12-25 (`v1`)

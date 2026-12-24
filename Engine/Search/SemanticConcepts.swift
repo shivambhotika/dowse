@@ -404,19 +404,29 @@ public struct EntityIndexer: Sendable {
     }
 
     /// Queries `file_entities` for candidate files matching any of the supplied concept/entity values.
-    public func findFileIDs(matchingEntities values: [String], categoryFilter: String? = nil, limit: Int = 60) -> [String: (category: String, matchedEntities: [String])] {
+    public func findFileIDs(matchingEntities values: [String], categoryFilter: String? = nil, limit: Int = 60, excludePrivateForAI: Bool = false) -> [String: (category: String, matchedEntities: [String])] {
         let normalized = Array(Set(values.map { $0.lowercased() }.filter { !$0.isEmpty }))
         guard !normalized.isEmpty else { return [:] }
         let placeholders = normalized.map { _ in "?" }.joined(separator: ",")
         var args: StatementArguments = StatementArguments(normalized)
         var sql = """
-            SELECT file_id, category, entity_value
+            SELECT file_entities.file_id, file_entities.category, file_entities.entity_value
             FROM file_entities
-            WHERE entity_value IN (\(placeholders))
+            WHERE file_entities.entity_value IN (\(placeholders))
             """
         if let cat = categoryFilter, !cat.isEmpty {
-            sql += " AND category = ?"
+            sql += " AND file_entities.category = ?"
             args += [cat]
+        }
+        if excludePrivateForAI {
+            sql += """
+                AND EXISTS (
+                    SELECT 1 FROM file_privacy fp
+                    WHERE fp.file_id = file_entities.file_id
+                      AND (fp.user_override = 0 OR (fp.user_override IS NULL AND fp.is_private = 0 AND fp.rules_version >= ?))
+                )
+                """
+            args += [FilePrivacy.rulesVersion]
         }
         sql += " LIMIT ?"
         args += [limit * 4]

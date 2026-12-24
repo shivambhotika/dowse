@@ -755,6 +755,8 @@ struct CommandBarContainerView: View {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(selected.path, forType: .string)
             state.showToast("Copied path")
+        case "hidefromai":
+            state.toggleHideFromAI(fileID: selected.fileID)
         case "ask":
             ask(about: selected.fileName)
         case "shelf":

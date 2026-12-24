@@ -301,6 +301,16 @@ struct SearchPageView: View {
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: hit.path)]) }
             Button("Add to Shelf") { state.addToShelf(fileID: hit.fileID) }
             Button("Copy Path") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(hit.path, forType: .string) }
+            Divider()
+            Button {
+                state.toggleHideFromAI(fileID: hit.fileID)
+            } label: {
+                if state.isHiddenFromAI(fileID: hit.fileID) {
+                    Label("Hide from AI Tools", systemImage: "checkmark")
+                } else {
+                    Text("Hide from AI Tools")
+                }
+            }
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : .isButton)

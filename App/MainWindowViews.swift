@@ -773,6 +773,15 @@ struct LibraryBrowserView: View {
                             state.addToShelf(fileID: sel.id)
                             shelfItems = FileShelfStore(database: state.database).resolvedItems()
                         }
+                        Button {
+                            state.toggleHideFromAI(fileID: sel.id)
+                        } label: {
+                            if state.isHiddenFromAI(fileID: sel.id) {
+                                Label("Hide from AI Tools", systemImage: "checkmark")
+                            } else {
+                                Text("Hide from AI Tools")
+                            }
+                        }
                         if !collections.isEmpty {
                             Divider()
                             ForEach(collections) { col in
@@ -977,6 +986,15 @@ struct LibraryBrowserView: View {
                                                 state.addToShelf(fileID: item.id)
                                                 shelfItems = FileShelfStore(database: state.database).resolvedItems()
                                             }
+                                            Button {
+                                                state.toggleHideFromAI(fileID: item.id)
+                                            } label: {
+                                                if state.isHiddenFromAI(fileID: item.id) {
+                                                    Label("Hide from AI Tools", systemImage: "checkmark")
+                                                } else {
+                                                    Text("Hide from AI Tools")
+                                                }
+                                            }
                                         }
                                         if let cid = selectedCollectionID {
                                             Button("Remove from Collection", role: .destructive) {
@@ -1067,6 +1085,15 @@ struct LibraryBrowserView: View {
                                             state.refreshShelfCount()
                                             shelfItems = FileShelfStore(database: state.database).resolvedItems()
                                             state.showToast("Added \(DesignSystem.countString(chosenAvailable.count, singular: "file")) to shelf.")
+                                        }
+                                        Button {
+                                            state.toggleHideFromAI(fileID: item.id)
+                                        } label: {
+                                            if state.isHiddenFromAI(fileID: item.id) {
+                                                Label("Hide from AI Tools", systemImage: "checkmark")
+                                            } else {
+                                                Text("Hide from AI Tools")
+                                            }
                                         }
                                     }
                                     if let cid = selectedCollectionID {

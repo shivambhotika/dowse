@@ -301,6 +301,8 @@ private struct MCPSettingsTab: View {
     @State private var approvingID: String?
     @State private var auditEntries: [MCPAuditEntry] = []
     @State private var proposals: [MCPProposal] = []
+    @State private var allowPrivateForAI = false
+    @State private var showAllowPrivateConfirm = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -310,6 +312,43 @@ private struct MCPSettingsTab: View {
                 Text("Read-only by default. Write tools only propose actions for you to approve here via Action Ledger.")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Let AI tools read private files", isOn: Binding(
+                    get: { allowPrivateForAI },
+                    set: { wantOn in
+                        if wantOn {
+                            showAllowPrivateConfirm = true
+                        } else {
+                            allowPrivateForAI = false
+                            FilePrivacyStore(database: state.database).setAllowsAIReadPrivateFiles(false)
+                        }
+                    }
+                ))
+                .font(.system(size: 13, weight: .medium))
+                Text("Private files are IDs, bank and tax papers, travel papers, and files with passwords or keys. This covers what Dowse shares. An AI tool that can open files on this Mac by itself may still open them.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(10)
+            .background(DesignSystem.raised)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .confirmationDialog(
+                "Let AI tools read private files?",
+                isPresented: $showAllowPrivateConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Allow") {
+                    allowPrivateForAI = true
+                    FilePrivacyStore(database: state.database).setAllowsAIReadPrivateFiles(true)
+                }
+                Button("Cancel", role: .cancel) {
+                    allowPrivateForAI = false
+                }
+                .keyboardShortcut(.defaultAction)
+            } message: {
+                Text("Connected AI tools can read your IDs, bank papers and other private files through Dowse. Passwords and keys that Dowse found stay hidden.")
             }
 
             HStack(spacing: 10) {
@@ -404,6 +443,7 @@ private struct MCPSettingsTab: View {
     }
 
     private func reload() {
+        allowPrivateForAI = FilePrivacyStore(database: state.database).allowsAIReadPrivateFiles()
         auditEntries = MCPAuditLog.recent(database: state.database)
         proposals = MCPProposalStore.all(database: state.database)
     }

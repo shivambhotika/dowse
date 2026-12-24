@@ -83,16 +83,16 @@ public struct UnifiedSearch: Sendable {
         self.vectorEngine = SemanticVectorEngine(embedder: self.embeddingProvider, minCosineSimilarity: 0.58)
     }
 
-    public func search(query: String, kindFilter: String = "all", limit: Int = 25) async throws -> (hits: [Hit], latencyMs: Double) {
+    public func search(query: String, kindFilter: String = "all", limit: Int = 25, excludePrivateForAI: Bool = false) async throws -> (hits: [Hit], latencyMs: Double) {
         var parsed = QueryFilterParser.parse(query)
         let lowerKind = kindFilter.lowercased()
         if lowerKind != "all" && !lowerKind.isEmpty {
             parsed.kindFilter = lowerKind
         }
-        return try await search(parsed: parsed, limit: limit, offset: 0)
+        return try await search(parsed: parsed, limit: limit, offset: 0, excludePrivateForAI: excludePrivateForAI)
     }
 
-    public func search(parsed: ParsedQuery, limit: Int = 25, offset: Int = 0) async throws -> (hits: [Hit], latencyMs: Double) {
+    public func search(parsed: ParsedQuery, limit: Int = 25, offset: Int = 0, excludePrivateForAI: Bool = false) async throws -> (hits: [Hit], latencyMs: Double) {
         let start = Date()
         let trimmed = parsed.freeText.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasStructuredFilter = parsed.kindFilter != nil || parsed.folderFilter != nil || parsed.modifiedAfter != nil || parsed.modifiedBefore != nil
@@ -102,7 +102,7 @@ public struct UnifiedSearch: Sendable {
 
         // Filter-only search (e.g. `in:Downloads`, `kind:pdf`, `last week`) directly queries SQLite with paging.
         if trimmed.isEmpty && hasStructuredFilter {
-            let hits = await fetchFilteredOnly(parsed: parsed, limit: limit, offset: offset)
+            let hits = await fetchFilteredOnly(parsed: parsed, limit: limit, offset: offset, excludePrivateForAI: excludePrivateForAI)
             let latencyMs = ((Date().timeIntervalSince(start) * 1000) * 10).rounded() / 10
             return (hits, latencyMs)
         }
@@ -150,12 +150,12 @@ public struct UnifiedSearch: Sendable {
 
         // Stage 1a: Filename/path search (FTS5 prefix + spelling variants + LIKE fallback).
         let fetchWindow = max(limit + offset, limit) * 3
-        let nameHits = (try? searchEngine.search(parsed: parsed, limit: fetchWindow)) ?? []
+        let nameHits = (try? searchEngine.search(parsed: parsed, limit: fetchWindow, excludePrivateForAI: excludePrivateForAI)) ?? []
         let extraNameHits: [FileSearchResult]
         if !coreTokens.isEmpty && coreTokens.count < queryTokens.count {
             var coreParsed = parsed
             coreParsed.freeText = coreTokens.joined(separator: " ")
-            extraNameHits = (try? searchEngine.search(parsed: coreParsed, limit: max(limit + offset, limit) * 2)) ?? []
+            extraNameHits = (try? searchEngine.search(parsed: coreParsed, limit: max(limit + offset, limit) * 2, excludePrivateForAI: excludePrivateForAI)) ?? []
         } else {
             extraNameHits = []
         }
@@ -206,7 +206,8 @@ public struct UnifiedSearch: Sendable {
             let entityMatches = entityIndexer.findFileIDs(
                 matchingEntities: entityQueryValues,
                 categoryFilter: rewritten.categoryHint,
-                limit: limit * 2
+                limit: limit * 2,
+                excludePrivateForAI: excludePrivateForAI
             )
             let missingIDs = entityMatches.keys.filter { !seenFileIDs.contains($0) }
             let metaRows = await fetchFullFileRows(ids: missingIDs)
@@ -247,7 +248,7 @@ public struct UnifiedSearch: Sendable {
         }
 
         // Stage 1c: Lexical chunk content search (with core-token guard against generic noise).
-        let contentHits = (try? await hybridSearch.search(parsed: parsed, limit: limit * 3, includeVectorLeg: false).results) ?? []
+        let contentHits = (try? await hybridSearch.search(parsed: parsed, limit: limit * 3, includeVectorLeg: false, excludePrivateForAI: excludePrivateForAI).results) ?? []
         let contentIDs = contentHits.map(\.fileID).filter { !seenFileIDs.contains($0) }
         let contentMeta = await fetchFileMeta(ids: contentIDs)
         let contentEntities = entityIndexer.fetchEntities(forFileIDs: contentIDs)
@@ -476,19 +477,19 @@ public struct UnifiedSearch: Sendable {
         return previous[b.count] <= atMost ? previous[b.count] : nil
     }
 
-    public func passages(for query: String, limit: Int = 8) async throws -> [RetrievedChunk] {
+    public func passages(for query: String, limit: Int = 8, excludePrivateForAI: Bool = false) async throws -> [RetrievedChunk] {
         let parsed = QueryFilterParser.parseExplicitFiltersOnly(query)
         let trimmed = parsed.freeText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         let queryTerms = UnifiedSearch.tokenize(trimmed)
-        let searchOutcome = try await search(parsed: parsed, limit: max(limit, 8))
+        let searchOutcome = try await search(parsed: parsed, limit: max(limit, 8), excludePrivateForAI: excludePrivateForAI)
         let topHits = searchOutcome.hits.filter { hit in
             let lower = hit.path.lowercased()
             return !lower.contains("/dist-site/") && !lower.contains("/dist/") && !lower.contains("/public/llms")
         }
 
         // 1. Direct FTS5 chunk hits across the ENTIRE corpus (finds page 91 of 100!)
-        let ftsHits = (try? await hybridSearch.search(parsed: parsed, limit: limit * 2, includeVectorLeg: false).results) ?? []
+        let ftsHits = (try? await hybridSearch.search(parsed: parsed, limit: limit * 2, includeVectorLeg: false, excludePrivateForAI: excludePrivateForAI).results) ?? []
         let exactChunkIDs = ftsHits.map(\.chunkID)
         let topFileIDs = topHits.map(\.fileID)
 
@@ -814,7 +815,7 @@ public struct UnifiedSearch: Sendable {
         }) ?? []
     }
 
-    private func fetchFilteredOnly(parsed: ParsedQuery, limit: Int, offset: Int) async -> [Hit] {
+    private func fetchFilteredOnly(parsed: ParsedQuery, limit: Int, offset: Int, excludePrivateForAI: Bool = false) async -> [Hit] {
         var clauses = ["f.is_deleted = 0"]
         var args: StatementArguments = []
         if let kind = parsed.kindFilter, let kindSQL = Self.sqlKindClause(for: kind, fileExtensionColumn: "f.file_extension", fileNameColumn: "f.file_name") {
@@ -832,6 +833,11 @@ public struct UnifiedSearch: Sendable {
         if let before = parsed.modifiedBefore {
             clauses.append("f.modified_at < ?")
             args += [before]
+        }
+        if excludePrivateForAI {
+            let privacy = FilePrivacy.sqlVisibleToAIClause(fileAlias: "f")
+            clauses.append(privacy.sql)
+            args += privacy.args
         }
         let whereSQL = clauses.joined(separator: " AND ")
         let finalArgs = args + [limit, max(0, offset)]

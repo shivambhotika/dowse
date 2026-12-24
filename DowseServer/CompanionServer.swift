@@ -116,7 +116,9 @@ final class CompanionServer: @unchecked Sendable {
                         _ = ReceivedItemStore(database: db).migrateLegacyUploads(entries)
                         try? FileManager.default.removeItem(at: legacyURL)
                     }
-                    await self.unifiedSearch.entityIndexer.runStartupBackfills(owner: "dowse-server-\(ProcessInfo.processInfo.processIdentifier)")
+                    let owner = "dowse-server-\(ProcessInfo.processInfo.processIdentifier)"
+                    await self.unifiedSearch.entityIndexer.runStartupBackfills(owner: owner)
+                    _ = await FilePrivacyStore(database: db).recheckExistingFilesAsync(owner: owner)
                 }
             case .failed(let error):
                 self.emitJSON(["event": "error", "error": "\(error)"])
