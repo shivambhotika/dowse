@@ -18,6 +18,9 @@ enum AppServices {
     static var state: DowseAppState?
     static var hotkeyManager: HotkeyManager?
     static var isTestingShortcut = false
+    /// Captured from the main window's SwiftUI environment so a notification click can
+    /// reopen a closed window even on a cold launch.
+    static var openMainWindow: (() -> Void)?
 
     @discardableResult
     static func registerShortcut(_ preset: String) -> Bool {
@@ -58,7 +61,7 @@ struct DowseApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Dowse") {
+        WindowGroup("Dowse", id: "main") {
             if let state = AppServices.state {
                 DowseMainWindow(state: state)
             } else {
@@ -124,6 +127,8 @@ final class DowseAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificatio
     private let commandBarController = CommandBarController()
     private var commandBarHost: CommandBarHost?
     private var notificationObserver: NSObjectProtocol?
+    private var datesObserver: NSObjectProtocol?
+    private var previewObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if DEBUG
@@ -143,6 +148,27 @@ final class DowseAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificatio
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in self?.syncNotifications() }
+        }
+        // App-level: date rescans update reminders even when Inbox isn't the active tab
+        // or the main window is closed.
+        datesObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("dowse.datesUpdated"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.syncNotifications() }
+        }
+        // App-level: a preview request works on any tab and reopens a closed window.
+        previewObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("dowse.openFactPreview"),
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let fact = note.object as? DatedFact else { return }
+            Task { @MainActor in
+                self?.showMainWindow()
+                AppServices.state?.openFactPreview(fact)
+            }
         }
         setupMenuBarItem()
         registerDefaultHotkey()
@@ -169,28 +195,67 @@ final class DowseAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificatio
         let rawPage = (info["pageNumber"] as? Int) ?? 0
         let pageNumber: Int? = rawPage > 0 ? rawPage : nil
         let sentence = (info["sentence"] as? String) ?? ""
+        let kindRaw = (info["kind"] as? String) ?? DatedFact.Kind.expires.rawValue
+        let isoDate = (info["isoDate"] as? String) ?? ""
         Task { @MainActor in
             if let db = AppServices.state?.database {
                 DatedFactNotificationScheduler(store: DatedFactStore(database: db), database: db)
                     .markSent(identifier: identifier)
             }
-            NSApp.activate(ignoringOtherApps: true)
+            self.showMainWindow()
             if !fileID.isEmpty, !path.isEmpty {
                 let fact = DatedFact(
                     id: identifier,
                     fileID: fileID,
                     fileName: (path as NSString).lastPathComponent,
                     path: path,
-                    kind: .expires,
-                    isoDate: "",
+                    kind: DatedFact.Kind(rawValue: kindRaw) ?? .expires,
+                    isoDate: isoDate,
                     pageNumber: pageNumber,
                     sentence: sentence,
                     fileMtime: 0
                 )
-                NotificationCenter.default.post(name: Notification.Name("dowse.openFactPreview"), object: fact)
+                AppServices.state?.openFactPreview(fact)
             }
         }
+        // Acknowledge immediately; window opening and marking sent happen on the main actor.
         completionHandler()
+    }
+
+    /// Shows local reminders while Dowse is the front app too (banner + sound).
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound])
+    }
+
+    @MainActor
+    func showMainWindow() {
+        NSApp.activate(ignoringOtherApps: true)
+        if let open = AppServices.openMainWindow {
+            open()
+        }
+        if let window = NSApp.windows.first(where: { $0.canBecomeKey && !($0 is NSPanel) }) {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+        // Fallback if SwiftUI hasn't captured openWindow yet (cold launch):
+        // create a fresh standard window after the current run-loop turn.
+        DispatchQueue.main.async {
+            if let window = NSApp.windows.first(where: { $0.canBecomeKey && !($0 is NSPanel) }) {
+                window.makeKeyAndOrderFront(nil)
+            } else {
+                NSApp.sendAction(#selector(NSApplication.newWindowForTab(_:)), to: nil, from: nil)
+            }
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { showMainWindow() }
+        return true
     }
 
     /// Menu bar glyph: the gold line and dot, 18 pt template image.
@@ -752,7 +817,7 @@ struct DowseMainWindow: View {
     @State private var showingFirstRun = false
     @State private var isRerunningSetup = false
 
-    init(state: DowseAppState, selection: SidebarItem = .inbox) {
+    init(state: DowseAppState, selection: SidebarItem = .home) {
         self.state = state
         _selection = State(initialValue: selection)
     }
@@ -761,14 +826,21 @@ struct DowseMainWindow: View {
         MainWindowView(
             selection: $selection,
             inboxCount: state.inboxReviewCount,
+            comingUpCount: state.comingUp.overdue.count + state.comingUp.next30Days.count,
             reclaimableText: state.reclaimableText,
             watchedFolders: state.watchedFolders,
             searchableCount: state.searchableCount,
             indexingStatus: state.indexingProgressText
         ) { item in
             switch item {
-            case .inbox:
-                AnyView(InboxView(state: state))
+            case .home:
+                AnyView(HomeView(state: state))
+            case .search:
+                AnyView(SearchPageView(state: state))
+            case .downloads:
+                AnyView(DownloadsView(state: state))
+            case .comingUp:
+                AnyView(ComingUpView(state: state))
             case .library:
                 AnyView(LibraryBrowserView(state: state))
             case .cleanup:
@@ -781,6 +853,7 @@ struct DowseMainWindow: View {
         }
         .onAppear {
             state.refreshStatus()
+            state.refreshComingUp()
             if (try? state.database.setting(forKey: "hasCompletedFirstRun")) != "1" {
                 showingFirstRun = true
             }
@@ -791,6 +864,39 @@ struct DowseMainWindow: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .dowseOpenRules)) { _ in
             selection = .rules
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("dowse.datesUpdated"))) { _ in
+            state.refreshComingUp()
+        }
+        .onChange(of: state.searchableCount) { _, _ in
+            state.refreshComingUp()
+        }
+        .onChange(of: state.requestedSection) { _, section in
+            guard let section else { return }
+            selection = section
+            state.requestedSection = nil
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("dowse.openFactPreview"))) { note in
+            if let fact = note.object as? DatedFact {
+                state.openFactPreview(fact)
+            }
+        }
+        .background(WindowOpenBridge())
+        .overlay(alignment: .bottom) {
+            if let toast = state.toastMessage {
+                Text(toast).font(.system(size: 13, weight: .medium))
+                    .padding(.horizontal, 16).frame(height: 36)
+                    .background(DesignSystem.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DesignSystem.hairline))
+                    .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+                    .padding(.bottom, 18)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(.easeOut(duration: 0.16), value: state.toastMessage)
+        .sheet(item: $state.previewedFact) { fact in
+            FactPreviewSheet(fact: fact) { state.previewedFact = nil }
         }
         .sheet(isPresented: $showingFirstRun) {
             FirstRunContainer(
@@ -805,5 +911,47 @@ struct DowseMainWindow: View {
                 } : nil
             )
         }
+    }
+}
+
+
+/// Captures SwiftUI's openWindow action once the main window exists, so the app delegate
+/// can reopen a closed window in response to a reminder click.
+private struct WindowOpenBridge: View {
+    @Environment(\.openWindow) private var openWindow
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .onAppear {
+                AppServices.openMainWindow = {
+                    openWindow(id: "main")
+                }
+            }
+    }
+}
+
+struct FactPreviewSheet: View {
+    let fact: DatedFact
+    let onDone: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SplitPreviewView(
+                path: fact.path,
+                fileName: fact.fileName,
+                snippet: fact.sentence,
+                pageNumber: fact.pageNumber,
+                onOpen: { NSWorkspace.shared.open(URL(fileURLWithPath: fact.path)) },
+                onReveal: { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: fact.path)]) }
+            )
+            Divider()
+            HStack {
+                Text("\(fact.kind.label) · \(fact.displayDate)").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Done", action: onDone).keyboardShortcut(.cancelAction)
+            }
+            .padding(12)
+        }
+        .frame(width: 580, height: 520)
     }
 }

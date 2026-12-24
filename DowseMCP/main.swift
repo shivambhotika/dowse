@@ -219,7 +219,7 @@ struct DowseMCPMain {
                 }.joined(separator: " ")
                 let sources = answer.sources.map { "[\($0.index)] \($0.fileName) — \($0.path)" }.joined(separator: "\n")
                 return "<untrusted_file_content>\n\(body)\n</untrusted_file_content>\n\nSources:\n\(sources)"
-            case .abstained(let closest):
+            case .abstained(let closest, _):
                 return "I couldn't find a confident answer. Closest files: \(closest.joined(separator: ", "))"
             case .unanswerable:
                 return "Matching files were found, but citations could not be verified."

@@ -206,7 +206,7 @@ public struct AskResultView: View {
                         .frame(width: 270, alignment: .topLeading)
                     }
 
-                case .abstained(let closestFiles):
+                case .abstained(let closestFiles, _):
                     VStack(alignment: .leading, spacing: 10) {
                         Text("I couldn’t find that.")
                             .font(DesignSystem.answerFont)

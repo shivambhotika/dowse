@@ -10,18 +10,12 @@ struct SearchTabView: View {
     @State private var selectedKind = "all"
     @State private var results: [SearchHit] = []
     @State private var recentFiles: [RecentFile] = []
-    @State private var comingUp: [DowseCompanionClient.RemoteComingUpItem] = []
-    @State private var collections: [DowseCompanionClient.RemoteCollection] = []
-    @State private var selectedCollection: DowseCompanionClient.RemoteCollection?
-    @State private var collectionItems: [DowseCompanionClient.RemoteCollectionItem] = []
 
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var searchTask: Task<Void, Never>?
 
-    @State private var openingFile: OpeningFileState?
-    @State private var downloadTask: Task<Void, Never>?
-    @State private var showSettings = false
+    @StateObject private var opener = FileOpener()
 
     private let filters: [(id: String, label: String)] = [
         ("all", "All"),
@@ -30,16 +24,6 @@ struct SearchTabView: View {
         ("img", "Images"),
         ("code", "Code")
     ]
-
-    struct OpeningFileState: Identifiable {
-        let id = UUID()
-        let fileID: String
-        let fileName: String
-        let pageNumber: Int?
-        var localURL: URL?
-        var error: String?
-        var isLoading: Bool
-    }
 
     var body: some View {
         NavigationStack {
@@ -92,17 +76,6 @@ struct SearchTabView: View {
             }
             .navigationTitle("Search")
             .searchable(text: $query, prompt: "Search your Mac")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showSettings = true
-                    } label: {
-                        Image(systemName: "gearshape")
-                            .foregroundStyle(.primary)
-                    }
-                    .accessibilityLabel("Settings")
-                }
-            }
             .onChange(of: query) { _, _ in scheduleSearch() }
             .onAppear {
                 if recentFiles.isEmpty && results.isEmpty {
@@ -110,57 +83,7 @@ struct SearchTabView: View {
                 }
             }
             .refreshable { reloadCurrent() }
-            .sheet(isPresented: $showSettings) {
-                SettingsSheetView(client: client, vault: vault)
-            }
-            .sheet(item: $selectedCollection) { col in
-                NavigationStack {
-                    List(collectionItems) { item in
-                        HStack(spacing: 12) {
-                            Image(systemName: fileIcon(for: item.fileName ?? ""))
-                                .foregroundStyle(.secondary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.fileName ?? item.fileID)
-                                    .foregroundStyle(item.isAvailable ? .primary : .secondary)
-                                    .lineLimit(2)
-                                if let path = item.path {
-                                    Text(item.isAvailable ? MobileTheme.friendlyLocation(path: path) : "Not available")
-                                        .font(.caption)
-                                        .foregroundStyle(item.isAvailable ? Color.secondary : Color.orange)
-                                }
-                            }
-                        }
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            guard item.isAvailable else { return }
-                            selectedCollection = nil
-                            openFile(fileID: item.fileID, fileName: item.fileName ?? "Document", pageNumber: nil)
-                        }
-                    }
-                    .navigationTitle(col.name)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("Done") { selectedCollection = nil }
-                        }
-                    }
-                }
-            }
-            .sheet(item: $openingFile, onDismiss: { downloadTask?.cancel() }) { state in
-                FilePreviewSheet(
-                    state: state,
-                    onCancel: {
-                        downloadTask?.cancel()
-                        openingFile = nil
-                    },
-                    onRetry: {
-                        openFile(fileID: state.fileID, fileName: state.fileName, pageNumber: state.pageNumber)
-                    },
-                    onSaveToVault: { url in
-                        try? vault.saveLocalFile(url, fileID: state.fileID, fileName: state.fileName)
-                    }
-                )
-            }
+            .fileOpener(opener, client: client, vault: vault)
         }
         .tint(MobileTheme.oreText)
     }
@@ -199,7 +122,7 @@ struct SearchTabView: View {
                 List(results) { hit in
                     Button {
                         client.recordEvent(query: trimmed, fileID: hit.fileID, action: "open")
-                        openFile(fileID: hit.fileID, fileName: hit.fileName, pageNumber: hit.pageNumber)
+                        openFile(fileID: hit.fileID, fileName: hit.fileName, pageNumber: hit.pageNumber, category: hit.category)
                     } label: {
                         searchRow(hit: hit, query: trimmed)
                     }
@@ -209,63 +132,13 @@ struct SearchTabView: View {
             }
         } else {
             List {
-                if !comingUp.isEmpty {
-                    Section("Coming Up") {
-                        ForEach(comingUp.prefix(3)) { item in
-                            Button {
-                                openFile(fileID: item.fileID, fileName: item.fileName, pageNumber: item.pageNumber)
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: "calendar")
-                                        .foregroundStyle(MobileTheme.oreText)
-                                        .frame(width: 24)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(item.fileName)
-                                            .font(.body)
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(2)
-                                        Text("\(item.kindLabel) · \(item.displayDate)")
-                                            .font(.footnote)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                .frame(minHeight: 44)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-
-                if !collections.isEmpty {
-                    Section("Collections") {
-                        ForEach(collections) { col in
-                            Button {
-                                loadCollection(col)
-                            } label: {
-                                HStack {
-                                    Label(col.name, systemImage: "tray.full")
-                                        .foregroundStyle(.primary)
-                                    Spacer()
-                                    Text("\(col.fileCount)")
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                }
-                                .frame(minHeight: 44)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-
                 Section("Recent") {
                     ForEach(recentFiles) { file in
                         Button {
                             openFile(fileID: file.fileID, fileName: file.fileName, pageNumber: nil)
                         } label: {
                             HStack(spacing: 12) {
-                                Image(systemName: fileIcon(for: file.fileName))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 24)
+                                FileBadge(fileName: file.fileName)
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(file.fileName)
                                         .font(.body)
@@ -285,16 +158,13 @@ struct SearchTabView: View {
                     }
                 }
             }
-            .listStyle(.insetGrouped)
+            .listStyle(.plain)
         }
     }
 
     private func searchRow(hit: SearchHit, query: String) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: fileIcon(for: hit.fileName))
-                .foregroundStyle(.secondary)
-                .frame(width: 24)
-                .padding(.top, 2)
+            FileBadge(fileName: hit.fileName)
             VStack(alignment: .leading, spacing: 4) {
                 Text(hit.fileName)
                     .font(.body.weight(.medium))
@@ -336,23 +206,12 @@ struct SearchTabView: View {
             var searchStart = attr.startIndex
             while searchStart < attr.endIndex,
                   let range = attr[searchStart...].range(of: term, options: [.caseInsensitive, .diacriticInsensitive]) {
-                attr[range].foregroundColor = MobileTheme.oreText
+                attr[range].foregroundColor = .primary
                 attr[range].font = .subheadline.weight(.semibold)
                 searchStart = range.upperBound
             }
         }
         return attr
-    }
-
-    private func fileIcon(for name: String) -> String {
-        let ext = (name as NSString).pathExtension.lowercased()
-        switch ext {
-        case "pdf": return "doc.richtext"
-        case "png", "jpg", "jpeg", "heic": return "photo"
-        case "swift", "py", "js", "ts", "json": return "chevron.left.forwardslash.chevron.right"
-        case "txt", "md", "rtf": return "doc.text"
-        default: return "doc"
-        }
     }
 
     private func reloadCurrent() {
@@ -370,8 +229,6 @@ struct SearchTabView: View {
             do {
                 let rec = try await client.recent(kind: selectedKind)
                 recentFiles = rec
-                comingUp = (try? await client.fetchComingUp()) ?? []
-                collections = (try? await client.fetchCollections()) ?? []
                 isLoading = false
             } catch {
                 errorMessage = error.localizedDescription
@@ -414,40 +271,21 @@ struct SearchTabView: View {
         }
     }
 
-    private func loadCollection(_ col: DowseCompanionClient.RemoteCollection) {
-        selectedCollection = col
-        collectionItems = []
-        Task {
-            collectionItems = (try? await client.fetchCollectionItems(id: col.id)) ?? []
-        }
-    }
-
-    private func openFile(fileID: String, fileName: String, pageNumber: Int?) {
-        downloadTask?.cancel()
-        openingFile = OpeningFileState(fileID: fileID, fileName: fileName, pageNumber: pageNumber, isLoading: true)
-        downloadTask = Task {
-            do {
-                let url = try await client.downloadFile(fileID: fileID, fileName: fileName, query: query)
-                guard !Task.isCancelled else { return }
-                openingFile?.localURL = url
-                openingFile?.isLoading = false
-            } catch {
-                guard !Task.isCancelled else { return }
-                openingFile?.error = error.localizedDescription
-                openingFile?.isLoading = false
-            }
-        }
+    private func openFile(fileID: String, fileName: String, pageNumber: Int?, category: String? = nil) {
+        opener.open(fileID: fileID, fileName: fileName, pageNumber: pageNumber, category: category, query: query, client: client)
     }
 }
 
 struct FilePreviewSheet: View {
-    let state: SearchTabView.OpeningFileState
+    let state: FileOpener.State
     let onCancel: () -> Void
     var onRetry: (() -> Void)? = nil
-    let onSaveToVault: (URL) -> Void
+    let onSaveToVault: (URL) async throws -> Void
 
     @State private var showExporter = false
     @State private var vaultSavedToast = false
+    @State private var vaultSaveError: String?
+    @State private var isSavingToVault = false
 
     var body: some View {
         NavigationStack {
@@ -481,6 +319,13 @@ struct FilePreviewSheet: View {
                                 .font(.footnote.weight(.medium))
                                 .foregroundStyle(.green)
                                 .padding(.vertical, 8)
+                        } else if let vaultSaveError {
+                            Label("Couldn't save to Vault. \(vaultSaveError)", systemImage: "exclamationmark.triangle.fill")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(.red)
+                                .multilineTextAlignment(.leading)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
                         }
                         if url.pathExtension.lowercased() == "pdf" {
                             MobilePDFPreview(url: url, pageNumber: state.pageNumber)
@@ -508,11 +353,11 @@ struct FilePreviewSheet: View {
                                 Label("Save to Files", systemImage: "folder")
                             }
                             Button {
-                                onSaveToVault(url)
-                                vaultSavedToast = true
+                                saveToVault(url)
                             } label: {
-                                Label("Save to Vault", systemImage: "lock.shield")
+                                Label(isSavingToVault ? "Saving to Vault…" : "Save to Vault", systemImage: "lock.shield")
                             }
+                            .disabled(isSavingToVault)
                         } label: {
                             Image(systemName: "square.and.arrow.up")
                         }
@@ -527,6 +372,23 @@ struct FilePreviewSheet: View {
             ) { _ in }
         }
     }
+
+    private func saveToVault(_ url: URL) {
+        guard !isSavingToVault else { return }
+        vaultSavedToast = false
+        vaultSaveError = nil
+        isSavingToVault = true
+        Task { @MainActor in
+            do {
+                try await onSaveToVault(url)
+                vaultSavedToast = true
+            } catch {
+                vaultSavedToast = false
+                vaultSaveError = EssentialsVault.plainReason(for: error)
+            }
+            isSavingToVault = false
+        }
+    }
 }
 
 private struct MobilePDFPreview: UIViewRepresentable {
@@ -536,14 +398,36 @@ private struct MobilePDFPreview: UIViewRepresentable {
     func makeUIView(context: Context) -> PDFView {
         let view = PDFView()
         view.autoScales = true
+        view.displayMode = .singlePageContinuous
         view.document = PDFDocument(url: url)
-        if let pageNumber, pageNumber >= 1, let doc = view.document, pageNumber <= doc.pageCount, let page = doc.page(at: pageNumber - 1) {
-            view.go(to: page)
-        }
         return view
     }
 
-    func updateUIView(_ uiView: PDFView, context: Context) {}
+    func updateUIView(_ uiView: PDFView, context: Context) {
+        guard let pageNumber,
+              pageNumber >= 1,
+              let doc = uiView.document,
+              pageNumber <= doc.pageCount,
+              let page = doc.page(at: pageNumber - 1) else { return }
+        let key = "\(url.path)#\(pageNumber)"
+        guard context.coordinator.lastJumpKey != key else { return }
+        context.coordinator.lastJumpKey = key
+        // PDFView ignores go(to:) before layout has settled and a size exists.
+        // Waiting one turn after layout guarantees the initial page is applied.
+        DispatchQueue.main.async {
+            uiView.layoutIfNeeded()
+            DispatchQueue.main.async {
+                uiView.layoutIfNeeded()
+                uiView.go(to: page)
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator {
+        var lastJumpKey: String?
+    }
 }
 
 private struct QuickLookSheetWrapper: UIViewControllerRepresentable {
@@ -577,6 +461,11 @@ struct URLFileDocument: FileDocument {
     }
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        try exportedFileWrapper()
+    }
+
+    /// The exact FileWrapper `Save to Files` writes; exposed so identity is testable.
+    func exportedFileWrapper() throws -> FileWrapper {
         try FileWrapper(url: url, options: .immediate)
     }
 }

@@ -1,11 +1,14 @@
 import SwiftUI
 import DesignSystem
 
-/// Sidebar sections (DESIGN §5).
-public enum SidebarItem: String, CaseIterable, Identifiable {
-    case inbox = "Inbox"
+/// Sidebar sections. The first group is where people look; the second is for set-up and records.
+public enum SidebarItem: String, CaseIterable, Identifiable, Sendable {
+    case home = "Home"
+    case search = "Search"
     case library = "Library"
-    case cleanup = "Cleanup"
+    case downloads = "Downloads"
+    case comingUp = "Coming Up"
+    case cleanup = "Clean Up"
     case rules = "Rules"
     case history = "History"
 
@@ -13,13 +16,19 @@ public enum SidebarItem: String, CaseIterable, Identifiable {
 
     public var icon: String {
         switch self {
-        case .inbox: "tray"
-        case .library: "folder"
-        case .cleanup: "sparkles"
-        case .rules: "checklist"
-        case .history: "clock.arrow.circlepath"
+        case .home: "house"
+        case .search: "magnifyingglass"
+        case .library: "square.grid.2x2"
+        case .downloads: "arrow.down.to.line"
+        case .comingUp: "calendar"
+        case .cleanup: "trash"
+        case .rules: "slider.horizontal.3"
+        case .history: "clock"
         }
     }
+
+    static let main: [SidebarItem] = [.home, .search, .library, .downloads, .comingUp, .cleanup]
+    static let more: [SidebarItem] = [.rules, .history]
 }
 
 public struct WatchedFolder: Identifiable, Equatable {
@@ -37,6 +46,7 @@ public struct WatchedFolder: Identifiable, Equatable {
 public struct MainWindowView: View {
     @Binding var selection: SidebarItem?
     let inboxCount: Int
+    let comingUpCount: Int
     let reclaimableText: String
     let watchedFolders: [WatchedFolder]
     let searchableCount: Int
@@ -46,6 +56,7 @@ public struct MainWindowView: View {
     public init(
         selection: Binding<SidebarItem?>,
         inboxCount: Int,
+        comingUpCount: Int = 0,
         reclaimableText: String,
         watchedFolders: [WatchedFolder],
         searchableCount: Int,
@@ -54,6 +65,7 @@ public struct MainWindowView: View {
     ) {
         _selection = selection
         self.inboxCount = inboxCount
+        self.comingUpCount = comingUpCount
         self.reclaimableText = reclaimableText
         self.watchedFolders = watchedFolders
         self.searchableCount = searchableCount
@@ -77,23 +89,25 @@ public struct MainWindowView: View {
     }
 
     private var sidebar: some View {
-        List(selection: $selection) {
+        List {
             Section {
-                sidebarRow(.inbox, trailing: inboxCount > 0 ? "\(inboxCount)" : nil)
-                sidebarRow(.library, trailing: nil)
-                sidebarRow(.cleanup, trailing: reclaimableText.isEmpty ? nil : reclaimableText, accentTrailing: true)
-                sidebarRow(.rules, trailing: nil)
-                sidebarRow(.history, trailing: nil)
+                ForEach(SidebarItem.main) { sidebarRow($0, trailing: trailing(for: $0)) }
             }
-            Section("Watching") {
-                ForEach(watchedFolders) { folder in
-                    HStack {
-                        Image(systemName: folder.isUnplugged ? "externaldrive.badge.xmark" : "externaldrive")
-                            .accessibilityHidden(true)
-                        Text(folder.isUnplugged ? "\(folder.name) · unplugged" : folder.name)
-                            .foregroundStyle(folder.isUnplugged ? .tertiary : .primary)
+            Section("More") {
+                ForEach(SidebarItem.more) { sidebarRow($0, trailing: nil) }
+            }
+            if !watchedFolders.isEmpty {
+                Section("Watching") {
+                    ForEach(watchedFolders) { folder in
+                        HStack(spacing: 8) {
+                            Image(systemName: folder.isUnplugged ? "externaldrive.badge.xmark" : "folder")
+                                .frame(width: 18)
+                                .accessibilityHidden(true)
+                            Text(folder.isUnplugged ? "\(folder.name), unplugged" : folder.name)
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                        .foregroundStyle(folder.isUnplugged ? .tertiary : .secondary)
                     }
-                    .foregroundStyle(folder.isUnplugged ? .tertiary : .primary)
                 }
             }
         }
@@ -122,201 +136,42 @@ public struct MainWindowView: View {
         }
     }
 
-    private func sidebarRow(_ item: SidebarItem, trailing: String?, accentTrailing: Bool = false) -> some View {
-        HStack {
-            Label(item.rawValue, systemImage: item.icon)
-            Spacer()
-            if let trailing {
-                Text(trailing)
-                    .font(DesignSystem.monoFont)
-                    .foregroundStyle(accentTrailing ? DesignSystem.accentText : .secondary)
-            }
+    private func trailing(for item: SidebarItem) -> String? {
+        switch item {
+        case .downloads: inboxCount > 0 ? "\(inboxCount)" : nil
+        case .comingUp: comingUpCount > 0 ? "\(comingUpCount)" : nil
+        case .cleanup: reclaimableText.isEmpty ? nil : reclaimableText
+        default: nil
         }
-        .tag(item)
-    }
-}
-
-/// A Cleanup category tile (§5): the selected tile has an accent border — the screen's
-/// one accent moment besides the action button.
-public struct CleanupTile: Identifiable, Equatable {
-    public let id: String
-    public let title: String
-    public let detail: String
-
-    public init(id: String, title: String, detail: String) {
-        self.id = id
-        self.title = title
-        self.detail = detail
-    }
-}
-
-public struct CleanupRowItem: Identifiable, Equatable {
-    public let id: String
-    public let name: String
-    public let keptCopy: String
-    public let copies: Int
-    public let sizeText: String
-    public var isSelected: Bool
-
-    public init(id: String, name: String, keptCopy: String, copies: Int, sizeText: String, isSelected: Bool) {
-        self.id = id
-        self.name = name
-        self.keptCopy = keptCopy
-        self.copies = copies
-        self.sizeText = sizeText
-        self.isSelected = isSelected
-    }
-}
-
-/// Cleanup view: summary tiles, table with checkboxes, undo strip, bottom action bar.
-public struct CleanupView: View {
-    @Binding var tiles: [CleanupTile]
-    @Binding var selectedTileID: String
-    @Binding var rows: [CleanupRowItem]
-    let undoStripText: String?
-    let selectionSummary: String
-    let actionLabel: String
-    let onAction: () -> Void
-
-    public init(
-        tiles: Binding<[CleanupTile]>,
-        selectedTileID: Binding<String>,
-        rows: Binding<[CleanupRowItem]>,
-        undoStripText: String?,
-        selectionSummary: String,
-        actionLabel: String,
-        onAction: @escaping () -> Void
-    ) {
-        _tiles = tiles
-        _selectedTileID = selectedTileID
-        _rows = rows
-        self.undoStripText = undoStripText
-        self.selectionSummary = selectionSummary
-        self.actionLabel = actionLabel
-        self.onAction = onAction
     }
 
-    public var body: some View {
-        VStack(spacing: 0) {
-            contentHeader
-            HStack(spacing: 12) {
-                ForEach(tiles) { tile in
-                    tileView(tile)
-                }
-            }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 12)
-
-            tableHeader
-            List {
-                ForEach($rows) { $row in
-                    HStack(spacing: 10) {
-                        Toggle("", isOn: $row.isSelected)
-                            .toggleStyle(.checkbox)
-                            .accessibilityLabel(Text("Select \(row.name)"))
-                        Text(row.name).lineLimit(1)
-                        Text("keeps \(row.keptCopy)")
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Spacer()
-                        Text("\(row.copies) copies")
-                            .foregroundStyle(.secondary)
-                        Text(row.sizeText)
-                            .font(DesignSystem.monoFont)
-                            .frame(minWidth: 70, alignment: .trailing)
-                    }
-                }
-            }
-            .listStyle(.inset)
-
-            if let undoStripText {
-                HStack {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                        .accessibilityHidden(true)
-                    Text(undoStripText)
-                        .font(.system(size: 12))
-                    Spacer()
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 8)
-                .background(Color.green.opacity(0.1))
-                .accessibilityElement(children: .combine)
-            }
-
-            HStack {
-                Text(selectionSummary)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+    /// Drawn by hand so the current page uses Dowse's own colours instead of the system accent.
+    /// Command and a number opens each page, which replaces moving through the list with arrow keys.
+    private func sidebarRow(_ item: SidebarItem, trailing: String?) -> some View {
+        let isCurrent = selection == item
+        let number = (SidebarItem.allCases.firstIndex(of: item) ?? 0) + 1
+        return Button { selection = item } label: {
+            HStack(spacing: 8) {
+                // Gold marks where you are; every other icon stays grey.
+                Image(systemName: item.icon)
+                    .foregroundStyle(isCurrent ? AnyShapeStyle(DesignSystem.accentText) : AnyShapeStyle(.secondary))
+                    .frame(width: 18)
+                Text(item.rawValue).fontWeight(isCurrent ? .semibold : .regular)
                 Spacer()
-                Button(action: onAction) {
-                    Text(actionLabel)
+                if let trailing {
+                    Text(trailing).font(.system(size: 12)).monospacedDigit().foregroundStyle(.secondary)
                 }
-                .buttonStyle(DesignSystem.OreButtonStyle())
-                .accessibilityLabel(Text(actionLabel))
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
-        }
-        .background(DesignSystem.canvas)
-    }
-
-    /// Content header (52 pt): title, one-line explainer, secondary button right.
-    private var contentHeader: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Cleanup")
-                    .font(DesignSystem.windowTitleFont)
-                Text("Nothing changes until you confirm. Everything is undoable.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("Select all") {}
-                .buttonStyle(.bordered)
-        }
-        .padding(.horizontal, 20)
-        .frame(height: 52)
-    }
-
-    private func tileView(_ tile: CleanupTile) -> some View {
-        let selected = tile.id == selectedTileID
-        return Button {
-            selectedTileID = tile.id
-        } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(tile.title)
-                    .font(DesignSystem.bodyFont)
-                Text(tile.detail)
-                    .font(DesignSystem.monoFont)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(10)
-            .background(DesignSystem.rowSelected)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(selected ? DesignSystem.ore : DesignSystem.hairline, lineWidth: selected ? 1.5 : 1)
-            )
+            .padding(.horizontal, 8)
+            .frame(height: 30)
+            .background(isCurrent ? Color.primary.opacity(0.10) : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text("\(tile.title), \(tile.detail)"))
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private var tableHeader: some View {
-        HStack(spacing: 10) {
-            Text("").frame(width: 16)
-            Text("Item")
-            Spacer()
-            Text("Copies")
-            Text("Size")
-                .frame(minWidth: 70, alignment: .trailing)
-        }
-        .font(DesignSystem.sectionLabelFont)
-        .foregroundStyle(.tertiary)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 6)
+        .keyboardShortcut(KeyEquivalent(Character("\(number)")), modifiers: .command)
+        .padding(.horizontal, -8)
+        .listRowSeparator(.hidden)
+        .help("\(item.rawValue) (⌘\(number))")
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
     }
 }

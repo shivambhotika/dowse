@@ -35,7 +35,7 @@ struct VaultTabView: View {
                         Image(systemName: "lock.shield")
                             .font(.system(size: 50, weight: .light))
                             .foregroundStyle(MobileTheme.oreText)
-                        Text("Your saved essentials stay encrypted on this iPhone.")
+                        Text("Your most important papers, locked on this iPhone. They open even with no internet.")
                             .font(.body)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -47,7 +47,7 @@ struct VaultTabView: View {
                         .padding(.horizontal, 32)
                         Spacer()
                     }
-                } else if vault.items.isEmpty && !vault.isSyncing {
+                } else if vault.items.isEmpty && !vault.isSyncing && vault.failedSaves.isEmpty {
                     ContentUnavailableView {
                         Label("No saved files", systemImage: "lock.shield")
                     } description: {
@@ -59,48 +59,19 @@ struct VaultTabView: View {
                             .foregroundStyle(MobileTheme.onGold)
                     }
                 } else {
-                    List {
-                        ForEach(["ID", "Bank", "Travel", "Recovery", "Other"], id: \.self) { groupName in
-                            let groupItems = items(in: groupName)
-                            if !groupItems.isEmpty {
-                                Section(groupName) {
-                                    ForEach(groupItems) { item in
-                                        HStack(spacing: 12) {
-                                            Image(systemName: "doc.fill")
-                                                .foregroundStyle(.secondary)
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(item.fileName)
-                                                    .foregroundStyle(.primary)
-                                                    .lineLimit(2)
-                                                let savedDate = MobileTheme.friendlyDate(item.pinnedAt)
-                                                Text(savedDate.isEmpty ? "Saved on this iPhone" : "Saved on this iPhone · \(savedDate)")
-                                                    .font(.caption)
-                                                    .foregroundStyle(.secondary)
-                                            }
-                                            Spacer()
-                                            if vault.localURL(for: item) != nil {
-                                                Image(systemName: "checkmark.circle.fill")
-                                                    .foregroundStyle(.green)
-                                            }
-                                        }
-                                        .frame(minHeight: 44)
-                                        .contentShape(Rectangle())
-                                        .onTapGesture {
-                                            if let url = vault.localURL(for: item) {
-                                                previewURL = url
-                                            }
-                                        }
-                                        .swipeActions(edge: .trailing) {
-                                            Button("Remove", role: .destructive) {
-                                                vault.remove(item: item)
-                                            }
-                                        }
-                                    }
-                                }
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 20) {
+                            if vault.isSyncing {
+                                HStack(spacing: 10) { ProgressView(); Text("Saving to this iPhone…").foregroundStyle(.secondary) }
                             }
+                            if !vault.failedSaves.isEmpty { failedList }
+                            if !vault.items.isEmpty { cardStack }
+                            Text("\(vault.items.count == 1 ? "1 paper" : "\(vault.items.count) papers") saved on this iPhone. They open even with no internet.")
+                                .font(.subheadline).foregroundStyle(.secondary)
                         }
+                        .padding(.horizontal, 20).padding(.bottom, 24)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .listStyle(.insetGrouped)
                 }
             }
             .navigationTitle("Vault")
@@ -168,21 +139,63 @@ struct VaultTabView: View {
         .tint(MobileTheme.oreText)
     }
 
-    private func items(in group: String) -> [VaultItem] {
-        vault.items.filter { item in
-            let cat = item.category.lowercased()
-            let lower = item.fileName.lowercased()
-            let isID = cat == "id_proof" || lower.contains("passport") || lower.contains("aadhaar")
-            let isBank = cat == "bank_doc" || cat == "tax_return" || cat == "invoice_receipt"
-            let isTravel = cat == "travel"
-            let isRecovery = cat == "credentials" || cat == "recovery"
-            switch group {
-            case "ID": return isID
-            case "Bank": return isBank
-            case "Travel": return isTravel
-            case "Recovery": return isRecovery
-            case "Other": return !isID && !isBank && !isTravel && !isRecovery
-            default: return false
+    /// Cards lie over each other like papers in a wallet: each shows its name, the last shows in full.
+    private var cardStack: some View {
+        let ordered = PaperKind.allCases.flatMap { kind in vault.items.filter { PaperKind(item: $0) == kind } }
+        return VStack(spacing: -96) {
+            ForEach(ordered) { item in card(item, kind: PaperKind(item: item)) }
+        }
+    }
+
+    private func card(_ item: VaultItem, kind: PaperKind) -> some View {
+        let isSaved = vault.localURL(for: item) != nil
+        return Button {
+            if let url = vault.localURL(for: item) { previewURL = url }
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .top) {
+                    Text((item.fileName as NSString).deletingPathExtension).font(.headline).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 44)
+                }
+                Text(kind.rawValue).font(.subheadline).opacity(0.85)
+                Spacer()
+                Text(isSaved ? "Saved \(MobileTheme.friendlyDate(item.pinnedAt))" : "This copy is missing. Add it again.")
+                    .font(.subheadline).opacity(0.85)
+            }
+            .foregroundStyle(.white)
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 168)
+            .background(kind.color, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(.white.opacity(0.16)))
+            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .topTrailing) {
+            Menu {
+                Button("Remove from iPhone", systemImage: "trash", role: .destructive) { vault.remove(item: item) }
+            } label: {
+                Image(systemName: "ellipsis").font(.body.weight(.semibold)).foregroundStyle(.white)
+                    .frame(width: 48, height: 48).contentShape(Rectangle())
+            }
+            .padding(4)
+            .accessibilityLabel("More for \(item.fileName)")
+        }
+    }
+
+    private var failedList: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Couldn’t save", systemImage: "exclamationmark.triangle").font(.headline).foregroundStyle(.red)
+            ForEach(vault.failedSaves) { failure in
+                HStack(alignment: .top, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(failure.file.fileName).font(.body.weight(.medium)).lineLimit(2)
+                        Text(vault.perFileStatus[failure.file.fileID] ?? failure.reason).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Try Again") { Task { await vault.retrySave(failure, from: client) } }
+                        .font(.subheadline.weight(.semibold)).frame(minHeight: 44).disabled(vault.isSyncing)
+                }
             }
         }
     }
@@ -198,6 +211,31 @@ struct VaultTabView: View {
                 loadError = error.localizedDescription
             }
             isLoadingChoices = false
+        }
+    }
+}
+
+/// Groups saved papers, and gives each group its card colour. White text passes contrast on all of them.
+enum PaperKind: String, CaseIterable {
+    case id = "ID", bank = "Bank and bills", travel = "Travel", recovery = "Recovery codes", other = "Other"
+
+    init(item: VaultItem) {
+        let category = item.category.lowercased()
+        let name = item.fileName.lowercased()
+        if category == "id_proof" || name.contains("passport") || name.contains("aadhaar") { self = .id }
+        else if ["bank_doc", "tax_return", "invoice_receipt"].contains(category) { self = .bank }
+        else if category == "travel" { self = .travel }
+        else if category == "credentials" || category == "recovery" { self = .recovery }
+        else { self = .other }
+    }
+
+    var color: Color {
+        switch self {
+        case .id: Color(red: 0x3B/255, green: 0x4A/255, blue: 0x63/255)
+        case .bank: Color(red: 0x2F/255, green: 0x5A/255, blue: 0x4A/255)
+        case .travel: Color(red: 0x7A/255, green: 0x40/255, blue: 0x30/255)
+        case .recovery: Color(red: 0x6B/255, green: 0x4F/255, blue: 0x12/255)
+        case .other: Color(red: 0x4A/255, green: 0x4A/255, blue: 0x50/255)
         }
     }
 }

@@ -626,50 +626,7 @@ final class CompanionServer: @unchecked Sendable {
                 sendJSON(connection, status: "500 Internal Server Error", object: ["error": "Ask failed"])
                 return
             }
-            switch response.outcome {
-            case .answered(let answer):
-                let paths = answer.sources.map(\.path)
-                let fileIDByPath: [String: String] = (try? await database.queue.read { db in
-                    guard !paths.isEmpty else { return [:] }
-                    let ph = Array(repeating: "?", count: paths.count).joined(separator: ",")
-                    var map: [String: String] = [:]
-                    let rows = try Row.fetchAll(db, sql: "SELECT id, current_path FROM files WHERE current_path IN (\(ph)) AND is_deleted = 0", arguments: StatementArguments(paths))
-                    for row in rows { map[row["current_path"]] = row["id"] }
-                    return map
-                }) ?? [:]
-                sendJSON(connection, object: [
-                    "outcome": "answered",
-                    "latencyMs": (latencyMs * 10).rounded() / 10,
-                    "sentences": answer.sentences.map { ["text": $0.text, "citations": $0.citations] },
-                    "sources": answer.sources.map { src -> [String: Any] in
-                        [
-                            "index": src.index,
-                            "fileID": fileIDByPath[src.path] ?? "",
-                            "fileName": src.fileName,
-                            "path": src.path,
-                            "pageNumber": src.pageNumber as Any,
-                            "lineStart": src.lineStart as Any,
-                            "passage": src.passage
-                        ]
-                    }
-                ])
-            case .abstained(let closest):
-                let closestPairs: [(String, String)] = (try? await database.queue.read { db in
-                    closest.map { name in
-                        let fid = (try? String.fetchOne(db, sql: "SELECT id FROM files WHERE file_name = ? AND is_deleted = 0 ORDER BY modified_at DESC LIMIT 1", arguments: [name])) ?? ""
-                        return (fid, name)
-                    }
-                }) ?? closest.map { ("", $0) }
-                let closestItems: [[String: Any]] = closestPairs.map { ["fileID": $0.0, "fileName": $0.1] }
-                sendJSON(connection, object: [
-                    "outcome": "abstained",
-                    "latencyMs": (latencyMs * 10).rounded() / 10,
-                    "closestFiles": closest,
-                    "closestFileItems": closestItems
-                ])
-            case .unanswerable:
-                sendJSON(connection, object: ["outcome": "unanswerable", "latencyMs": (latencyMs * 10).rounded() / 10])
-            }
+            sendJSON(connection, object: AskAPISerializer.object(from: response, latencyMs: latencyMs))
 
         case ("GET", "/api/collections"):
             let cols = CollectionStore(database: database).list().map { c -> [String: Any] in
@@ -770,6 +727,29 @@ final class CompanionServer: @unchecked Sendable {
             let action = PersonalMemoryStore.Action(rawValue: actionStr) ?? .open
             unifiedSearch.memory.record(query: query, fileID: fileID, action: action)
             sendJSON(connection, object: ["ok": true])
+
+        case ("GET", "/api/file/meta"):
+            guard let fileID = queryItems.first(where: { $0.name == "id" })?.value else {
+                sendJSON(connection, status: "400 Bad Request", object: ["error": "id is required"])
+                return
+            }
+            let meta: (String, String, String, String)? = try? await database.queue.read { db in
+                guard let row = try Row.fetchOne(db, sql: """
+                    SELECT f.file_name, f.current_path, COALESCE(f.file_extension, '') AS ext,
+                           COALESCE((SELECT category FROM file_entities e WHERE e.file_id = f.id LIMIT 1), 'other') AS category
+                    FROM files f WHERE f.id = ? AND f.is_deleted = 0
+                    """, arguments: [fileID]) else { return nil }
+                return (row["file_name"], row["current_path"], row["ext"], row["category"])
+            }
+            guard let meta else {
+                sendJSON(connection, status: "404 Not Found", object: ["error": "File not found in index"])
+                return
+            }
+            let stored = meta.3
+            let category = stored.isEmpty || stored == "other"
+                ? SemanticConcepts.classify(fileName: meta.0, path: meta.1, ext: meta.2).rawValue
+                : stored
+            sendJSON(connection, object: ["fileID": fileID, "category": category])
 
         case ("GET", "/api/file"):
             guard let fileID = queryItems.first(where: { $0.name == "id" })?.value else {

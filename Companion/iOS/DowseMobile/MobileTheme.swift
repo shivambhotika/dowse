@@ -19,6 +19,19 @@ enum MobileTheme {
 
     static let onGold = Color(red: 0x1A/255, green: 0x14/255, blue: 0x08/255)
 
+    /// The one gold card on Home. The same in light and dark, so its dark text always reads well.
+    static let cardGold = Color(red: 0xE5/255, green: 0xB8/255, blue: 0x4B/255)
+
+    static func fileIcon(for name: String) -> String {
+        switch (name as NSString).pathExtension.lowercased() {
+        case "pdf": return "doc.richtext"
+        case "png", "jpg", "jpeg", "heic", "webp": return "photo"
+        case "swift", "py", "js", "ts", "json": return "chevron.left.forwardslash.chevron.right"
+        case "txt", "md", "rtf": return "doc.text"
+        default: return "doc"
+        }
+    }
+
     /// Formats `/Users/name/Documents/Finance/invoice.pdf` as `Documents > Finance`.
     static func friendlyLocation(path: String) -> String {
         let components = (path as NSString).deletingLastPathComponent

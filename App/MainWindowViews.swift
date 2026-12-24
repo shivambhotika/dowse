@@ -10,10 +10,58 @@ import DesignSystem
 
 // MARK: - Live Cleanup View
 
+/// The kinds of file Clean Up looks for. "Safe" groups can be replaced or are identical copies;
+/// the others always need a person to look first.
+enum CleanupGroup: String, CaseIterable, Identifiable {
+    case installers, duplicates, screenshots, near
+
+    var id: String { rawValue }
+    var isSafe: Bool { self == .installers || self == .duplicates }
+    static let safe: [CleanupGroup] = [.installers, .duplicates]
+    static let yourCall: [CleanupGroup] = [.screenshots, .near]
+
+    var title: String {
+        switch self {
+        case .installers: "Old installers"
+        case .duplicates: "Exact copies"
+        case .screenshots: "Old screenshots"
+        case .near: "Almost the same"
+        }
+    }
+
+    var explanation: String {
+        switch self {
+        case .installers: "The apps are already installed."
+        case .duplicates: "One of each always stays."
+        case .screenshots: "Older than 90 days. Their text stays searchable."
+        case .near: "Similar files. Compare them before you choose."
+        }
+    }
+
+    /// Name used by the safety rules.
+    var kind: String {
+        switch self {
+        case .installers: "installer"
+        case .duplicates: "duplicate"
+        case .screenshots: "screenshot"
+        case .near: "near_duplicate"
+        }
+    }
+
+    static func safeBytes(in findings: CleanupAnalyzer.Findings) -> Int64 {
+        findings.duplicateGroups.reduce(0) { $0 + $1.reclaimableBytes }
+            + findings.redundantInstallers.filter {
+                CleanupSafety.explain(fileName: $0.fileName, kind: "installer", hasOtherExactCopy: false, isAppInstalled: true,
+                                      sourceURL: $0.sourceURL, category: $0.category).verdict != .keep
+            }.reduce(0) { $0 + $1.byteSize }
+    }
+}
+
 struct LiveCleanupView: View {
     @ObservedObject var state: DowseAppState
     @State private var findings: CleanupAnalyzer.Findings?
-    @State private var selectedTileID = "duplicates"
+    /// The group whose files are listed; nil shows the overview.
+    @State private var openGroup: CleanupGroup?
     @State private var selectedPaths = Set<String>()
     @State private var keeperOverrides: [String: String] = [:]
     @State private var undoBatchID: UUID?
@@ -25,6 +73,11 @@ struct LiveCleanupView: View {
     @State private var cleanupError: String?
     @State private var expandedWhyIDs = Set<String>()
     @State private var cachedProtectedFolders: [String] = []
+
+    init(state: DowseAppState, openGroup: CleanupGroup? = nil) {
+        self.state = state
+        _openGroup = State(initialValue: openGroup)
+    }
 
     private func isKeepFile(_ file: CleanupAnalyzer.CleanupFile, kind: String, hasOtherExactCopy: Bool, isAppInstalled: Bool) -> Bool {
         let isProt = CleanupSafety.isProtected(path: file.path, protectedFolders: cachedProtectedFolders)
@@ -39,38 +92,31 @@ struct LiveCleanupView: View {
         ).verdict == .keep
     }
 
-    private var tiles: [CleanupTile] {
-        guard let findings else {
-            return [
-                CleanupTile(id: "duplicates", title: "Duplicates", detail: isScanning ? "Scanning…" : "—"),
-                CleanupTile(id: "near", title: "Near-duplicates", detail: isScanning ? "Scanning…" : "—"),
-                CleanupTile(id: "installers", title: "Old installers", detail: isScanning ? "Scanning…" : "—"),
-                CleanupTile(id: "screenshots", title: "Old screenshots", detail: isScanning ? "Scanning…" : "—")
-            ]
-        }
-        let dupBytes = findings.duplicateGroups.reduce(Int64(0)) { $0 + $1.reclaimableBytes }
-        let removableInstallers = findings.redundantInstallers.filter { !isKeepFile($0, kind: "installer", hasOtherExactCopy: false, isAppInstalled: true) }
-        let removableScreenshots = findings.oldScreenshots.filter { !isKeepFile($0, kind: "screenshot", hasOtherExactCopy: false, isAppInstalled: false) }
-        let instBytes = removableInstallers.reduce(Int64(0)) { $0 + $1.byteSize }
-        let shotBytes = removableScreenshots.reduce(Int64(0)) { $0 + $1.byteSize }
-        return [
-            CleanupTile(id: "duplicates", title: "Duplicates", detail: "\(DesignSystem.countString(findings.duplicateGroups.count, singular: "group")) · \(Self.formatBytes(dupBytes))"),
-            CleanupTile(id: "near", title: "Near-duplicates", detail: "to compare · \(findings.nearDuplicates.count)"),
-            CleanupTile(id: "installers", title: "Old installers", detail: "\(DesignSystem.countString(removableInstallers.count, singular: "file")) · \(Self.formatBytes(instBytes))"),
-            CleanupTile(id: "screenshots", title: "Old screenshots", detail: "\(DesignSystem.countString(removableScreenshots.count, singular: "file")) · \(Self.formatBytes(shotBytes))")
-        ]
+    private var currentFiles: [(file: CleanupAnalyzer.CleanupFile, detail: String)] {
+        openGroup.map(files(in:)) ?? []
     }
 
     /// One row per file: a file similar to two others would otherwise be listed twice.
-    private var currentFiles: [(file: CleanupAnalyzer.CleanupFile, detail: String)] {
+    private func files(in group: CleanupGroup) -> [(file: CleanupAnalyzer.CleanupFile, detail: String)] {
         var seen = Set<String>()
-        return candidateFiles.filter { seen.insert($0.file.path).inserted }
+        return candidateFiles(in: group).filter { seen.insert($0.file.path).inserted }
     }
 
-    private var candidateFiles: [(file: CleanupAnalyzer.CleanupFile, detail: String)] {
+    /// Files in a group that may go to Trash. Protected and important files are never included.
+    private func removable(in group: CleanupGroup) -> [CleanupAnalyzer.CleanupFile] {
+        files(in: group).map(\.file).filter {
+            !isKeepFile($0, kind: group.kind, hasOtherExactCopy: group == .duplicates, isAppInstalled: group == .installers)
+        }
+    }
+
+    private var sizeByPath: [String: Int64] {
+        Dictionary(CleanupGroup.allCases.flatMap { files(in: $0) }.map { ($0.file.path, $0.file.byteSize) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private func candidateFiles(in group: CleanupGroup) -> [(file: CleanupAnalyzer.CleanupFile, detail: String)] {
         guard let findings else { return [] }
-        switch selectedTileID {
-        case "duplicates":
+        switch group {
+        case .duplicates:
             return findings.duplicateGroups.flatMap { group in
                 let override = keeperOverrides[group.sha256]
                 let keeper = group.keeper(overridePath: override)?.fileName ?? ""
@@ -78,87 +124,42 @@ struct LiveCleanupView: View {
                     (file, "Keeps \(keeper)")
                 }
             }
-        case "near":
+        case .near:
             return findings.nearDuplicates.map { pair in
                 let pct = Int((pair.similarity * 100).rounded())
                 return (pair.second, "Suggestion · \(pct)% similar to \(pair.first.fileName)")
             }
-        case "installers":
+        case .installers:
             return findings.redundantInstallers.map { ($0, "Installed in /Applications") }
-        case "screenshots":
+        case .screenshots:
             return findings.oldScreenshots.map { ($0, "Older than 90 days · text stays searchable") }
-        default:
-            return []
         }
     }
 
     private var selectedBytes: Int64 {
-        currentFiles
-            .filter { selectedPaths.contains($0.file.path) }
-            .reduce(0) { $0 + $1.file.byteSize }
+        let sizes = sizeByPath
+        return selectedPaths.reduce(0) { $0 + (sizes[$1] ?? 0) }
     }
 
     private var reviewBytes: Int64 {
-        let lookup = Dictionary(currentFiles.map { ($0.file.path, $0.file.byteSize) }, uniquingKeysWith: { first, _ in first })
-        return trashReview.reduce(0) { $0 + (lookup[$1] ?? 0) }
+        let sizes = sizeByPath
+        return trashReview.reduce(0) { $0 + (sizes[$1] ?? 0) }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Header matching 03-main-window-cleanup.png (52 pt)
-            HStack(spacing: 10) {
-                Text("Cleanup")
-                    .font(DesignSystem.windowTitleFont)
-                Text("Nothing changes until you choose")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button(isScanning ? "Scanning…" : "Scan again") {
-                    refresh()
-                }
-                .disabled(isScanning)
-            }
-            .padding(.horizontal, 20)
-            .frame(height: 52)
-
-            // Summary tiles with 24 pt tabular figure + ore border on active tile
-            HStack(spacing: 12) {
-                ForEach(tiles) { tile in
-                    let parts = tile.detail.components(separatedBy: " · ")
-                    let primaryMetric = parts.count >= 2 ? parts[1] : tile.detail
-                    let subLabel = parts.count >= 2 ? parts[0] : ""
-                    Button {
-                        selectedTileID = tile.id
-                        selectedPaths.removeAll()
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(tile.title)
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                            Text(primaryMetric)
-                                .font(.system(size: 24, weight: .bold))
-                                .monospacedDigit()
-                                .foregroundStyle(.primary)
-                            if !subLabel.isEmpty {
-                                Text(subLabel)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
-                        .background(Color.primary.opacity(0.025))
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(selectedTileID == tile.id ? DesignSystem.ore : DesignSystem.hairline, lineWidth: selectedTileID == tile.id ? 1.2 : 1)
-                        )
+            if let openGroup {
+                HStack(spacing: 12) {
+                    Button { self.openGroup = nil } label: { Label("Clean Up", systemImage: "chevron.left") }
+                        .buttonStyle(DesignSystem.QuietButtonStyle())
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(openGroup.title).font(.system(size: 17, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                        Text(openGroup.explanation).font(DesignSystem.detailFont).foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.plain)
+                    Spacer()
                 }
+                .padding(.horizontal, 28).padding(.top, 18).padding(.bottom, 14)
             }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 12)
 
             if let undoStripText {
                 HStack(spacing: 10) {
@@ -182,14 +183,16 @@ struct LiveCleanupView: View {
                 .padding(.bottom, 8)
             }
 
-            Divider().overlay(DesignSystem.hairline)
+            if openGroup != nil { Divider().overlay(DesignSystem.hairline) }
 
-            if currentFiles.isEmpty {
+            if openGroup == nil {
+                overview
+            } else if currentFiles.isEmpty {
                 VStack(spacing: 8) {
                     if isScanning && findings == nil {
                         ProgressView().controlSize(.small)
                     } else {
-                        Image(systemName: findings == nil ? "magnifyingglass" : "checkmark.circle")
+                        Image(systemName: "checkmark.circle")
                             .font(.system(size: 26))
                             .foregroundStyle(.tertiary)
                     }
@@ -198,7 +201,7 @@ struct LiveCleanupView: View {
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if selectedTileID == "duplicates", let findings {
+            } else if openGroup == .duplicates, let findings {
                 let protectedFolders = cachedProtectedFolders
                 List(findings.duplicateGroups) { group in
                     let override = keeperOverrides[group.sha256]
@@ -328,23 +331,16 @@ struct LiveCleanupView: View {
                     .padding(.vertical, 6)
                 }
                 .listStyle(.inset)
+                .scrollContentBackground(.hidden)
             } else {
                 let protectedFolders = cachedProtectedFolders
                 List(currentFiles, id: \.file.id) { item in
                     let isProt = CleanupSafety.isProtected(path: item.file.path, protectedFolders: protectedFolders)
-                    let kindKey: String = {
-                        switch selectedTileID {
-                        case "installers": return "installer"
-                        case "screenshots": return "screenshot"
-                        case "near": return "near_duplicate"
-                        default: return "duplicate"
-                        }
-                    }()
                     let exp = CleanupSafety.explain(
                         fileName: item.file.fileName,
-                        kind: kindKey,
-                        hasOtherExactCopy: selectedTileID == "duplicates",
-                        isAppInstalled: selectedTileID == "installers",
+                        kind: openGroup?.kind ?? "",
+                        hasOtherExactCopy: openGroup == .duplicates,
+                        isAppInstalled: openGroup == .installers,
                         sourceURL: item.file.sourceURL,
                         isProtected: isProt,
                         category: item.file.category
@@ -367,10 +363,7 @@ struct LiveCleanupView: View {
                             .disabled(!canSelect)
                             .accessibilityLabel("Select \(item.file.fileName)")
 
-                            let visual = FileKindVisuals.iconAndTint(for: item.file.fileName)
-                            Image(systemName: visual.icon)
-                                .foregroundStyle(visual.tint)
-                                .frame(width: 20)
+                            FileThumbnail(path: item.file.path, fileName: item.file.fileName, size: 32)
 
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
@@ -423,49 +416,10 @@ struct LiveCleanupView: View {
                     .padding(.vertical, 4)
                 }
                 .listStyle(.inset)
+                .scrollContentBackground(.hidden)
             }
 
-            Divider().overlay(DesignSystem.hairline)
-
-            // Footer
-            HStack {
-                Text("\(DesignSystem.countString(selectedPaths.count, singular: "file")) selected · \(Self.formatBytes(selectedBytes)) · Space is freed when you empty the Trash")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if !currentFiles.isEmpty && selectedTileID != "near" {
-                    let protectedFolders = cachedProtectedFolders
-                    let selectable = currentFiles.filter { item in
-                        let isProt = CleanupSafety.isProtected(path: item.file.path, protectedFolders: protectedFolders)
-                        let exp = CleanupSafety.explain(
-                            fileName: item.file.fileName,
-                            kind: selectedTileID == "installers" ? "installer" : (selectedTileID == "screenshots" ? "screenshot" : "duplicate"),
-                            hasOtherExactCopy: selectedTileID == "duplicates",
-                            isAppInstalled: selectedTileID == "installers",
-                            sourceURL: item.file.sourceURL,
-                            isProtected: isProt,
-                            category: item.file.category
-                        )
-                        return exp.verdict != .keep
-                    }
-                    Button(selectedPaths.count == selectable.count && !selectable.isEmpty ? "Deselect All" : "Select All") {
-                        if selectedPaths.count == selectable.count && !selectable.isEmpty {
-                            selectedPaths.removeAll()
-                        } else {
-                            selectedPaths = Set(selectable.map(\.file.path))
-                        }
-                    }
-                }
-                Button(selectedPaths.isEmpty ? "Move to Trash" : "Move \(Self.formatBytes(selectedBytes)) to Trash") {
-                    trashReview = selectedPaths.sorted()
-                    reviewingTrash = true
-                }
-                .buttonStyle(DesignSystem.OreButtonStyle())
-                .opacity(selectedPaths.isEmpty || isScanning ? 0.45 : 1)
-                .disabled(selectedPaths.isEmpty || isScanning)
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
+            if openGroup != nil || !selectedPaths.isEmpty { actionBar }
         }
         .background(DesignSystem.canvas)
         .sheet(isPresented: $reviewingTrash) {
@@ -519,19 +473,163 @@ struct LiveCleanupView: View {
         }
     }
 
+    // MARK: Overview
+
+    @ViewBuilder private var overview: some View {
+        if let findings {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            let bytes = CleanupGroup.safeBytes(in: findings)
+                            Text(bytes > 0 ? Self.formatBytes(bytes) : "All clear").font(.system(size: 44, weight: .bold)).monospacedDigit()
+                                .accessibilityAddTraits(.isHeader)
+                            Text(bytes > 0 ? "is safe to remove. Nothing is ticked until you tick it." : findings.isEmpty ? "Nothing needs removing right now." : "Look at these files before removing any.")
+                                .font(DesignSystem.bodyFont).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(isScanning ? "Checking…" : "Check Again") { refresh() }
+                            .buttonStyle(DesignSystem.QuietButtonStyle()).disabled(isScanning)
+                    }
+                    spaceBar.padding(.top, 20)
+                    section("Safe to remove", CleanupGroup.safe).padding(.top, 24)
+                    section("Your call", CleanupGroup.yourCall).padding(.top, 24)
+                }
+                .padding(.horizontal, 28).padding(.top, 20).padding(.bottom, 28)
+            }
+        } else {
+            VStack(spacing: 10) {
+                if isScanning {
+                    ProgressView().controlSize(.small)
+                    Text("Checking your files…").font(DesignSystem.bodyFont).foregroundStyle(.secondary)
+                } else {
+                    Text("Dowse couldn’t check your files").font(.system(size: 15, weight: .semibold))
+                    Button("Try Again") { refresh() }.buttonStyle(DesignSystem.QuietButtonStyle())
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private static func swatch(_ group: CleanupGroup) -> Color { .primary.opacity(group == .installers ? 0.85 : 0.42) }
+
+    /// How the safe space divides up. The same shade sits beside each group's size below.
+    @ViewBuilder private var spaceBar: some View {
+        let parts = CleanupGroup.safe.map { ($0, bytes(in: $0)) }.filter { $0.1 > 0 }
+        let total = max(1, parts.reduce(0) { $0 + $1.1 })
+        if !parts.isEmpty {
+            GeometryReader { proxy in
+                HStack(spacing: 3) {
+                    ForEach(parts, id: \.0) { group, size in
+                        RoundedRectangle(cornerRadius: 3).fill(Self.swatch(group))
+                            .frame(width: max(6, (proxy.size.width - CGFloat(parts.count - 1) * 3) * CGFloat(size) / CGFloat(total)))
+                    }
+                }
+            }
+            .frame(height: 12).clipped()
+            .accessibilityHidden(true)
+        }
+    }
+
+    private func bytes(in group: CleanupGroup) -> Int64 { removable(in: group).reduce(0) { $0 + $1.byteSize } }
+
+    private func section(_ title: String, _ groups: [CleanupGroup]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title).font(DesignSystem.groupTitleFont).padding(.bottom, 8).accessibilityAddTraits(.isHeader)
+            ForEach(groups) { group in
+                Divider().overlay(DesignSystem.hairline)
+                groupRow(group)
+            }
+        }
+    }
+
+    private func groupRow(_ group: CleanupGroup) -> some View {
+        let files = removable(in: group)
+        let paths = Set(files.map(\.path))
+        let ticked = paths.intersection(selectedPaths).count
+        return HStack(spacing: 14) {
+            Button {
+                if ticked == paths.count { selectedPaths.subtract(paths) } else { selectedPaths.formUnion(paths) }
+            } label: {
+                Image(systemName: ticked == 0 ? "square" : ticked == paths.count ? "checkmark.square.fill" : "minus.square.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(ticked == 0 ? AnyShapeStyle(.secondary) : AnyShapeStyle(DesignSystem.accentText))
+                    .frame(width: 24, height: 28).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            // Similar files are different files, so they can only be chosen one at a time.
+            .disabled(group == .near || paths.isEmpty)
+            .opacity(group == .near || paths.isEmpty ? 0.35 : 1)
+            .help(group == .near ? "Open this group to choose files one at a time" : "")
+            .accessibilityLabel("Select all \(group.title.lowercased())")
+            .accessibilityValue(ticked == 0 ? "Not selected" : "\(ticked) of \(paths.count) selected")
+            Button { openGroup = group } label: {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(group.title).font(.system(size: 14, weight: .medium))
+                        Text(files.isEmpty ? "None found." : "\(DesignSystem.countString(files.count, singular: "file")). \(group.explanation)")
+                            .font(DesignSystem.detailFont).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if group.isSafe && !files.isEmpty { RoundedRectangle(cornerRadius: 3).fill(Self.swatch(group)).frame(width: 10, height: 10) }
+                    if !files.isEmpty {
+                        Text(Self.formatBytes(files.reduce(0) { $0 + $1.byteSize })).font(.system(size: 14, weight: .semibold)).monospacedDigit()
+                    }
+                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
+                        .opacity(self.files(in: group).isEmpty ? 0 : 1)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(self.files(in: group).isEmpty)
+            .accessibilityHint("Shows the files")
+        }
+        .frame(minHeight: 56)
+    }
+
+    private var actionBar: some View {
+        VStack(spacing: 0) {
+            Divider().overlay(DesignSystem.hairline)
+            HStack(spacing: 12) {
+                Text(selectedPaths.isEmpty ? "Nothing selected" : "\(DesignSystem.countString(selectedPaths.count, singular: "file")) selected. Space is freed when you empty the Trash.")
+                    .font(DesignSystem.bodyFont).foregroundStyle(.secondary)
+                Spacer()
+                if let openGroup, openGroup != .near {
+                    let paths = Set(removable(in: openGroup).map(\.path))
+                    if !paths.isEmpty {
+                        let all = paths.isSubset(of: selectedPaths)
+                        Button(all ? "Deselect All" : "Select All") {
+                            if all { selectedPaths.subtract(paths) } else { selectedPaths.formUnion(paths) }
+                        }.buttonStyle(DesignSystem.QuietButtonStyle())
+                    }
+                } else if openGroup == nil {
+                    Button("Clear") { selectedPaths.removeAll() }.buttonStyle(DesignSystem.QuietButtonStyle())
+                }
+                Button(selectedPaths.isEmpty ? "Move to Trash" : "Move \(Self.formatBytes(selectedBytes)) to Trash") {
+                    trashReview = selectedPaths.sorted()
+                    reviewingTrash = true
+                }
+                .buttonStyle(DesignSystem.OreButtonStyle())
+                .opacity(selectedPaths.isEmpty || isScanning ? 0.45 : 1)
+                .disabled(selectedPaths.isEmpty || isScanning)
+            }
+            .padding(.horizontal, 28).padding(.vertical, 12)
+        }
+    }
+
     private func refresh() {
         isScanning = true
         let db = state.database
         Task.detached(priority: .userInitiated) {
             let prot = SafetySettingsStore.protectedFolders(database: db)
-            let result = try? CleanupAnalyzer(database: db).analyze()
+            let result = try? CleanupAnalyzer(database: db).analyze().onDiskOnly()
             await MainActor.run {
                 self.cachedProtectedFolders = prot
                 self.findings = result
                 self.isScanning = false
-                self.selectedPaths.formIntersection(self.currentFiles.map(\.file.path))
+                self.selectedPaths.formIntersection(self.sizeByPath.keys)
                 if let result {
-                    state.reclaimableText = result.totalReclaimableBytes > 0 ? Self.formatBytes(result.totalReclaimableBytes) : ""
+                    state.setReclaimable(CleanupGroup.safeBytes(in: result))
                 }
             }
         }
@@ -625,7 +723,8 @@ struct LibraryBrowserView: View {
                         ?? spaces.first(where: { $0.id == selectedSpaceID })?.name
                         ?? "Library"
                     Text("Library")
-                        .font(DesignSystem.windowTitleFont)
+                        .font(DesignSystem.pageTitleFont)
+                        .accessibilityAddTraits(.isHeader)
                     Text("\(hasMorePages ? "First \(items.count) files" : DesignSystem.countString(items.count, singular: "file")) in \(subtitleName)")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
@@ -902,11 +1001,8 @@ struct LibraryBrowserView: View {
                     } else {
                         VStack(spacing: 0) {
                             List(items, selection: $selectedItemIDs) { item in
-                                let visual = FileKindVisuals.iconAndTint(for: item.fileName)
                                 HStack(spacing: 10) {
-                                    Image(systemName: visual.icon)
-                                        .foregroundStyle(visual.tint)
-                                        .frame(width: 20)
+                                    FileThumbnail(path: item.path, fileName: item.fileName, size: 30, isOffloaded: item.isICloudOffloaded || !item.isAvailable)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(item.fileName)
                                             .font(.system(size: 13, weight: .medium))
@@ -986,6 +1082,7 @@ struct LibraryBrowserView: View {
                                 .tag(item.id)
                             }
                             .listStyle(.inset)
+                            .scrollContentBackground(.hidden)
                             if hasMorePages {
                                 Button("Load more files") {
                                     pageSize += 120
@@ -1481,570 +1578,8 @@ private struct LibraryCardView: View {
         )
         .task(id: item.path) {
             guard !item.isICloudOffloaded else { return }
-            let path = item.path
-            let ext = item.ext.lowercased()
-            let imageExts: Set<String> = ["png", "jpg", "jpeg", "heic", "webp", "gif", "tiff"]
-            let videoExts: Set<String> = ["mp4", "mov", "m4v", "avi", "mkv"]
-            guard imageExts.contains(ext) || ext == "pdf" || videoExts.contains(ext) else { return }
-            let img: NSImage? = await Task.detached(priority: .utility) {
-                let url = URL(fileURLWithPath: path)
-                if ext == "pdf" {
-                    guard let doc = PDFDocument(url: url), let page = doc.page(at: 0) else { return nil }
-                    return page.thumbnail(of: NSSize(width: 320, height: 220), for: .cropBox)
-                }
-                if videoExts.contains(ext) {
-                    let asset = AVURLAsset(url: url)
-                    let gen = AVAssetImageGenerator(asset: asset)
-                    gen.appliesPreferredTrackTransform = true
-                    gen.maximumSize = CGSize(width: 320, height: 220)
-                    guard let cg = try? await gen.image(at: .zero).image else { return nil }
-                    return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-                }
-                let opts: [CFString: Any] = [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 320,
-                    kCGImageSourceCreateThumbnailWithTransform: true
-                ]
-                guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-                      let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
-                return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-            }.value
-            self.thumbnail = img
+            thumbnail = await FileThumbnailLoader.image(for: item.path)
         }
-    }
-}
-
-// MARK: - Inbox View (Drag & Drop + Quick Index)
-
-struct InboxView: View {
-    @ObservedObject var state: DowseAppState
-    @State private var isDropTargeted = false
-    @State private var statusBanner: String?
-    @State private var errorBanner: String?
-    @State private var lastSingleFileParent: URL?
-    @State private var suggestions: [ProactiveEngine.TriageSuggestion] = []
-    @State private var skippedIDs: Set<String> = []
-    @State private var moveEditor: DoChoreEditor?
-    @State private var isMoving = false
-    @State private var comingUp = DatedFactStore.GroupedFacts(overdue: [], next30Days: [], later: [])
-    @State private var previewedFact: DatedFact?
-    @State private var showingPhonePairing = false
-    @State private var suggestedRule: RuleSuggestion?
-    @AppStorage("dowse.dismissedPhoneBanner") private var dismissedPhoneBanner = false
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Inbox")
-                        .font(DesignSystem.windowTitleFont)
-                    Text("Drop files to index locally, or review suggested folder moves.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Add Files…") { pickFiles() }
-                Button("Add Folder…") { state.promptAddWatchedFolder() }
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 12)
-            .padding(.bottom, 8)
-
-        ScrollView {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 12) {
-                Image(systemName: isDropTargeted ? "tray.and.arrow.down.fill" : "tray.and.arrow.down")
-                    .font(.system(size: 20))
-                    .foregroundStyle(isDropTargeted ? AnyShapeStyle(DesignSystem.ore) : AnyShapeStyle(.tertiary))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Drop files or folders here to add to Dowse")
-                        .font(.system(size: 13, weight: .medium))
-                    Text("Files stay where they are. Dowse only reads them.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
-            .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity, minHeight: 74)
-            .background(isDropTargeted ? DesignSystem.ore.opacity(0.10) : Color.primary.opacity(0.025))
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(isDropTargeted ? DesignSystem.ore : DesignSystem.hairline, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
-            )
-            .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-                handleDrop(providers: providers)
-                return true
-            }
-
-            if let errorBanner {
-                Label(errorBanner, systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.red)
-            }
-
-            if let statusBanner {
-                HStack(spacing: 10) {
-                    Label(statusBanner, systemImage: "checkmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.green)
-                    if let parent = lastSingleFileParent {
-                        Button("Watch the whole folder") {
-                            state.addWatchedFolder(url: parent)
-                            lastSingleFileParent = nil
-                            self.statusBanner = "Watching \(parent.lastPathComponent)."
-                        }
-                        .controlSize(.small)
-                    }
-                }
-            }
-
-            if !dismissedPhoneBanner && state.companionServer.devices.isEmpty {
-                phoneBanner
-            }
-
-            if let rule = suggestedRule {
-                HStack(spacing: 12) {
-                    Image(systemName: "arrow.triangle.branch")
-                        .foregroundStyle(DesignSystem.accentText)
-                    Text(rule.reason)
-                        .font(.system(size: 12.5))
-                    Spacer()
-                    Button("Review Rule") {
-                        let folderName = (rule.destinationFolder as NSString).lastPathComponent
-                        let sourceName = rule.sourceFolder.map { ($0 as NSString).lastPathComponent }
-                        state.pendingRuleDraft = CompiledRule(
-                            id: UUID().uuidString,
-                            name: "Move \(rule.fileExtension.uppercased()) files → \(folderName)",
-                            sourceFolderContains: sourceName,
-                            fileExtension: rule.fileExtension,
-                            nameOrTextContains: rule.sharedKeyword,
-                            docCategory: rule.docCategory,
-                            destinationPath: rule.destinationFolder
-                        )
-                        NotificationCenter.default.post(name: .dowseOpenRules, object: nil)
-                    }
-                    .buttonStyle(DesignSystem.PrimaryButtonStyle())
-                    .controlSize(.small)
-                    Button("Not Now") {
-                        RuleSuggestionEngine(database: state.database).dismiss(signature: rule.signature, reason: "not_now")
-                        suggestedRule = nil
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    Button("Don't Suggest Again") {
-                        RuleSuggestionEngine(database: state.database).dismiss(signature: rule.signature, reason: "dont_suggest")
-                        suggestedRule = nil
-                    }
-                    .controlSize(.small)
-                }
-                .padding(10)
-                .background(DesignSystem.ore.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DesignSystem.ore.opacity(0.3)))
-            }
-
-            if !comingUp.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Coming Up")
-                        .font(DesignSystem.sectionLabelFont)
-                        .foregroundStyle(.tertiary)
-                    comingUpGroup("Overdue", items: comingUp.overdue, tint: .red)
-                    comingUpGroup("Next 30 days", items: comingUp.next30Days, tint: DesignSystem.accentText)
-                    comingUpGroup("Later", items: comingUp.later, tint: .secondary)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("To review")
-                        .font(DesignSystem.sectionLabelFont)
-                        .foregroundStyle(.secondary)
-                    if !suggestions.isEmpty {
-                        Text("\(suggestions.count)")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if !skippedIDs.isEmpty {
-                        Button("Show skipped (\(skippedIDs.count))") {
-                            skippedIDs.removeAll()
-                            persistSkipped()
-                            loadSuggestions()
-                        }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                    }
-                }
-                if suggestions.isEmpty {
-                    Text("Nothing waiting for review.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 6)
-                } else {
-                    LazyVStack(spacing: 6) {
-                            ForEach(suggestions) { item in
-                                HStack(spacing: 10) {
-                                    let visual = FileKindVisuals.iconAndTint(for: item.fileName)
-                                    Image(systemName: visual.icon)
-                                        .foregroundStyle(visual.tint)
-                                        .frame(width: 20)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(item.fileName)
-                                            .font(.system(size: 12.5, weight: .medium))
-                                            .lineLimit(1)
-                                            .truncationMode(.middle)
-                                        Text("\(item.reason) · Move to \(item.suggestedFolder)")
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                            .truncationMode(.middle)
-                                    }
-                                    Spacer()
-                                    Button("Skip") {
-                                        skip(item)
-                                    }
-                                    .controlSize(.small)
-                                    // Opens the preview, where the name and folder can change.
-                                    Button("Review…") {
-                                        prepareMove(for: item)
-                                    }
-                                    .controlSize(.small)
-                                }
-                                .padding(10)
-                                .background(Color.primary.opacity(0.03))
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .strokeBorder(DesignSystem.hairline, lineWidth: 1)
-                                )
-                            }
-                    }
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Watched folders")
-                    .font(DesignSystem.sectionLabelFont)
-                    .foregroundStyle(.secondary)
-                if state.watchedFolders.isEmpty {
-                    Text("No folders added yet. Add Downloads, Desktop, or Documents to get started.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(state.watchedFolders) { folder in
-                        HStack {
-                            Image(systemName: folder.isUnplugged ? "externaldrive.badge.xmark" : "folder.fill")
-                                .foregroundStyle(folder.isUnplugged ? .orange : .secondary)
-                            Text(folder.name)
-                                .font(.system(size: 13, weight: .medium))
-                            Spacer()
-                            Text(folder.isUnplugged ? "Unplugged" : "Watching")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(10)
-                        .background(Color.primary.opacity(0.03))
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        }
-        }
-        .background(DesignSystem.canvas)
-        .onAppear {
-            skippedIDs = ProactiveEngine.skippedTriageIDs(database: state.database)
-            loadSuggestions()
-            loadComingUp()
-        }
-        .onChange(of: state.searchableCount) { _, _ in
-            loadSuggestions()
-            loadComingUp()
-        }
-        .sheet(isPresented: $showingPhonePairing, onDismiss: {
-            if state.companionServer.isPairing {
-                state.companionServer.cancelPairing()
-            }
-        }) {
-            InboxPhonePairingSheet(controller: state.companionServer) {
-                showingPhonePairing = false
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("dowse.datesUpdated"))) { _ in
-            loadComingUp()
-            NotificationCenter.default.post(name: Notification.Name("dowse.syncNotifications"), object: nil)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("dowse.openFactPreview"))) { note in
-            if let fact = note.object as? DatedFact {
-                previewedFact = fact
-            }
-        }
-        .sheet(item: $previewedFact) { fact in
-            VStack(spacing: 0) {
-                SplitPreviewView(
-                    path: fact.path,
-                    fileName: fact.fileName,
-                    snippet: fact.sentence,
-                    pageNumber: fact.pageNumber,
-                    onOpen: { NSWorkspace.shared.open(URL(fileURLWithPath: fact.path)) },
-                    onReveal: { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: fact.path)]) }
-                )
-                Divider()
-                HStack {
-                    Text("\(fact.kind.label) · \(fact.displayDate)").font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Done") { previewedFact = nil }.keyboardShortcut(.cancelAction)
-                }
-                .padding(12)
-            }
-            .frame(width: 580, height: 520)
-        }
-        .sheet(isPresented: Binding(get: { moveEditor != nil }, set: { if !$0 { moveEditor = nil } })) {
-            DoEditorView(
-                editor: $moveEditor,
-                errorMessage: errorBanner,
-                isRunning: isMoving,
-                onChooseDestination: {
-                    if let folder = FolderPicker.choose(startingAt: moveEditor?.destination) { moveEditor?.updateDestination(folder) }
-                },
-                onRun: runMove,
-                onCancel: { moveEditor = nil }
-            )
-            .frame(width: 620, height: 240)
-        }
-    }
-
-    private func persistSkipped() {
-        ProactiveEngine.saveSkippedTriageIDs(skippedIDs, database: state.database)
-        state.refreshInboxCount()
-    }
-
-    @ViewBuilder
-    private func comingUpGroup(_ title: String, items: [DatedFact], tint: Color) -> some View {
-        if !items.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(tint)
-                ForEach(items) { fact in
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(fact.fileName)
-                                .font(.system(size: 12.5, weight: .medium))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            let pageText = fact.pageNumber.map { " · Page \($0)" } ?? ""
-                            Text("\(fact.kind.label) \(fact.displayDate)\(pageText)")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button("Open") {
-                            previewedFact = fact
-                        }
-                        .controlSize(.mini)
-                        Menu {
-                            Button("Remind tomorrow") {
-                                let until = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
-                                DatedFactStore(database: state.database).snooze(fileID: fact.fileID, kind: fact.kind, isoDate: fact.isoDate, until: until)
-                                loadComingUp()
-                                syncNotificationsAfterChange()
-                            }
-                            Button("Remind next week") {
-                                let until = Calendar.current.date(byAdding: .day, value: 7, to: Date()) ?? Date()
-                                DatedFactStore(database: state.database).snooze(fileID: fact.fileID, kind: fact.kind, isoDate: fact.isoDate, until: until)
-                                loadComingUp()
-                                syncNotificationsAfterChange()
-                            }
-                            if let target = fact.parsedDate,
-                               let weekBefore = Calendar.current.date(byAdding: .day, value: -7, to: target),
-                               weekBefore > Date() {
-                                Button("Remind 1 week before") {
-                                    DatedFactStore(database: state.database).snooze(fileID: fact.fileID, kind: fact.kind, isoDate: fact.isoDate, until: weekBefore)
-                                    loadComingUp()
-                                    syncNotificationsAfterChange()
-                                }
-                            }
-                            Divider()
-                            Button("Not a Real Date") {
-                                DatedFactStore(database: state.database).dismiss(fileID: fact.fileID, kind: fact.kind, isoDate: fact.isoDate, reason: "not_real_date")
-                                loadComingUp()
-                                syncNotificationsAfterChange()
-                            }
-                            Button("Hide This Document") {
-                                DatedFactStore(database: state.database).dismiss(fileID: fact.fileID, kind: fact.kind, isoDate: fact.isoDate, reason: "hide_document")
-                                loadComingUp()
-                                syncNotificationsAfterChange()
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
-                        }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
-                    }
-                    .contentShape(Rectangle())
-                    .onTapGesture { previewedFact = fact }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DesignSystem.hairline))
-                }
-            }
-        }
-    }
-
-    private var phoneBanner: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "iphone")
-                .font(.system(size: 16))
-                .foregroundStyle(DesignSystem.accentText)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Use Dowse on your phone")
-                    .font(.system(size: 12.5, weight: .semibold))
-                Text(state.companionServer.tailscaleIP.isEmpty
-                     ? "Search your Mac from anywhere at home."
-                     : "Search your Mac from anywhere.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("Connect") {
-                showingPhonePairing = true
-                state.companionServer.startPairing()
-            }
-            .buttonStyle(DesignSystem.PrimaryButtonStyle())
-            .controlSize(.small)
-            Button("Not Now") { dismissedPhoneBanner = true }
-                .buttonStyle(.plain)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-        }
-        .padding(10)
-        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DesignSystem.hairline))
-    }
-
-    private func loadComingUp() {
-        let db = state.database
-        Task.detached(priority: .utility) {
-            let grouped = DatedFactStore(database: db).upcomingGrouped()
-            await MainActor.run {
-                self.comingUp = grouped
-            }
-        }
-    }
-
-    private func syncNotificationsAfterChange() {
-        NotificationCenter.default.post(name: Notification.Name("dowse.syncNotifications"), object: nil)
-    }
-
-    private func loadSuggestions() {
-        let db = state.database
-        let excluded = skippedIDs
-        Task.detached(priority: .utility) {
-            let items = ProactiveEngine(database: db).inboxTriageSuggestions(limit: 20, excludingIDs: excluded)
-            let ruleEngine = RuleSuggestionEngine(database: db)
-            let moves = ruleEngine.buildMoveRecords(sinceDays: 30)
-            let protected = SafetySettingsStore.protectedFolders(database: db)
-            let rule = ruleEngine.suggest(from: moves, protectedFolders: protected)
-            await MainActor.run {
-                self.suggestions = items
-                self.suggestedRule = rule
-            }
-        }
-    }
-
-    private func skip(_ item: ProactiveEngine.TriageSuggestion) {
-        skippedIDs.insert(item.fileID)
-        persistSkipped()
-        suggestions.removeAll { $0.fileID == item.fileID }
-    }
-
-    private func prepareMove(for item: ProactiveEngine.TriageSuggestion) {
-        errorBanner = nil
-        moveEditor = DoChoreEditor(
-            verb: "Move",
-            destination: URL(fileURLWithPath: (item.suggestedFolder as NSString).expandingTildeInPath, isDirectory: true),
-            rows: [.init(sourceURL: URL(fileURLWithPath: item.currentPath), included: true, proposedName: item.fileName)]
-        )
-    }
-
-    private func runMove() {
-        guard let editor = moveEditor, let row = editor.includedRows.first, !isMoving else { return }
-        let matchedFileID = suggestions.first(where: { $0.currentPath == row.sourceURL.path })?.fileID
-        let suggestedDest = suggestions.first(where: { $0.currentPath == row.sourceURL.path })?.suggestedFolder
-        isMoving = true
-        Task {
-            let folder = editor.destination.lastPathComponent
-            let result = await state.run(editor, describedAs: "Move \(row.originalName) to \(folder)")
-            isMoving = false
-            switch result {
-            case .success(let batchID):
-                if let fid = matchedFileID, let dest = suggestedDest {
-                    SafetySettingsStore.recordSuggestedMoveBatch(
-                        batchID: batchID,
-                        items: [.init(fileID: fid, destinationFolder: dest)],
-                        database: state.database
-                    )
-                }
-                moveEditor = nil
-                lastSingleFileParent = nil
-                statusBanner = "Moved \(row.originalName) to \(folder). You can undo this in History."
-                loadSuggestions()
-            case .failure(let error):
-                moveEditor?.recalculate()
-                errorBanner = error.localizedDescription
-            }
-        }
-    }
-
-    private func pickFiles() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = true
-        if panel.runModal() == .OK {
-            ingest(urls: panel.urls)
-        }
-    }
-
-    private func handleDrop(providers: [NSItemProvider]) {
-        for provider in providers {
-            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
-                    Task { @MainActor in
-                        ingest(urls: [url])
-                    }
-                }
-            }
-        }
-    }
-
-    private func ingest(urls: [URL]) {
-        var addedFiles = 0
-        var addedFolders = 0
-        lastSingleFileParent = nil
-        for url in urls {
-            var isDir: ObjCBool = false
-            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
-                state.addWatchedFolder(url: url)
-                addedFolders += 1
-            } else {
-                if state.indexSingleFile(url: url) {
-                    addedFiles += 1
-                    lastSingleFileParent = url.deletingLastPathComponent()
-                }
-            }
-        }
-        let added = addedFiles + addedFolders
-        let failed = urls.count - added
-        statusBanner = added > 0 ? "Added \(DesignSystem.countString(added, singular: addedFolders == 0 ? "file" : "item"))." : nil
-        errorBanner = failed > 0 ? "Couldn’t read \(DesignSystem.countString(failed, singular: "item"))." : nil
     }
 }
 
@@ -2081,15 +1616,13 @@ struct RulesView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Rules").font(DesignSystem.windowTitleFont)
-                Text("Describe a file move once, then run it whenever you like. You always see a preview first.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
+            DesignSystem.PageHeader("Rules", subtitle: "Describe a file move once, then run it whenever you like. You always see a preview first.")
+                .padding(.horizontal, -28)
             HStack(spacing: 8) {
                 TextField("Move PDFs containing invoice from Downloads to Finance", text: $naturalInput)
                     .textFieldStyle(.roundedBorder).onSubmit(compileDraft)
                 Button(isCompiling ? "Creating…" : "Create Rule", action: compileDraft)
+                    .buttonStyle(DesignSystem.QuietButtonStyle())
                     .disabled(isCompiling || naturalInput.trimmingCharacters(in: .whitespaces).isEmpty)
             }
 
@@ -2179,10 +1712,10 @@ struct RulesView: View {
                         }.menuStyle(.borderlessButton).labelStyle(.iconOnly)
                     }
                     .padding(.vertical, 4)
-                }.listStyle(.inset)
+                }.listStyle(.inset).scrollContentBackground(.hidden)
             }
         }
-        .padding(20)
+        .padding(.horizontal, 28).padding(.bottom, 20)
         .background(DesignSystem.canvas)
         .onAppear {
             loadRules()
@@ -2539,7 +2072,7 @@ struct RulesView: View {
 
 /// Observes `CompanionServerController` directly so pairing state updates reliably.
 /// Shows "Connected" for ~2 seconds after pairing succeeds, then closes automatically.
-private struct InboxPhonePairingSheet: View {
+struct PhonePairingSheet: View {
     @ObservedObject var controller: CompanionServerController
     let onClose: () -> Void
 

@@ -133,7 +133,7 @@ public enum DatedFactExtractor {
         if lower.contains("renew") || lower.contains("notice due") {
             return .renews
         }
-        if lower.contains("payment due") || lower.contains("amount due") || lower.contains("due date") || lower.contains("pay by") || lower.contains("bill due") {
+        if lower.contains("payment due") || lower.contains("payment is due") || lower.contains("amount due") || lower.contains("due date") || lower.contains("pay by") || lower.contains("bill due") {
             return .paymentDue
         }
         if lower.contains("lease ends") || lower.contains("contract ends") || lower.contains("term ends") || lower.contains("ends on") {
@@ -454,6 +454,11 @@ public struct DatedFactStore: Sendable {
                 VALUES (?, ?, ?, 'snooze', ?, ?)
                 """, arguments: [fileID, kind.rawValue, isoDate, now.timeIntervalSince1970, until.timeIntervalSince1970])
         }
+        // Snoozing asks for a fresh reminder after the snooze ends, even if the old
+        // reminder was already planned or delivered before the snooze was set.
+        DatedFactNotificationScheduler.clearRecords(
+            for: fileID, kind: kind, isoDate: isoDate, database: database
+        )
     }
 
     /// Matches ONLY clear natural date questions so normal searches like "expired passport",
@@ -510,6 +515,8 @@ public struct PlannedNotification: Equatable, Sendable {
     public let path: String
     public let pageNumber: Int?
     public let sentence: String
+    public let kind: DatedFact.Kind
+    public let isoDate: String
 
     public init(
         identifier: String,
@@ -519,7 +526,9 @@ public struct PlannedNotification: Equatable, Sendable {
         fileID: String,
         path: String,
         pageNumber: Int?,
-        sentence: String
+        sentence: String,
+        kind: DatedFact.Kind = .expires,
+        isoDate: String = ""
     ) {
         self.identifier = identifier
         self.title = title
@@ -529,6 +538,8 @@ public struct PlannedNotification: Equatable, Sendable {
         self.path = path
         self.pageNumber = pageNumber
         self.sentence = sentence
+        self.kind = kind
+        self.isoDate = isoDate
     }
 }
 
@@ -542,12 +553,52 @@ public protocol NotificationDelivering: Sendable {
 /// and respects Remind Me Later, Not a Real Date, and Hide This Document via `DatedFactStore.upcoming(now:)`.
 public struct DatedFactNotificationScheduler: Sendable {
     public static let sentIDsKey = "sentNotificationIDsJSON"
+    public static let plannedFireDatesKey = "plannedNotificationFireDatesJSON"
     private let store: DatedFactStore
     private let database: BrainDatabase?
 
     public init(store: DatedFactStore, database: BrainDatabase? = nil) {
         self.store = store
         self.database = database
+    }
+
+    public static func identifier(fileID: String, kind: DatedFact.Kind, isoDate: String) -> String {
+        "dowse.date.\(fileID).\(kind.rawValue).\(isoDate)"
+    }
+
+    private static func readSentIDs(from db: BrainDatabase) -> Set<String> {
+        guard let raw = try? db.setting(forKey: Self.sentIDsKey),
+              let data = raw.data(using: .utf8),
+              let list = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+        return Set(list)
+    }
+
+    private static func writeSentIDs(_ ids: Set<String>, to db: BrainDatabase) {
+        if let data = try? JSONEncoder().encode(ids.sorted()) {
+            try? db.setSetting(String(decoding: data, as: UTF8.self), forKey: Self.sentIDsKey)
+        }
+    }
+
+    private static func readPlannedFireDates(from db: BrainDatabase) -> [String: Double] {
+        guard let raw = try? db.setting(forKey: Self.plannedFireDatesKey),
+              let data = raw.data(using: .utf8),
+              let map = try? JSONDecoder().decode([String: Double].self, from: data) else { return [:] }
+        return map
+    }
+
+    private static func writePlannedFireDates(_ map: [String: Double], to db: BrainDatabase) {
+        if let data = try? JSONEncoder().encode(map) {
+            try? db.setSetting(String(decoding: data, as: UTF8.self), forKey: Self.plannedFireDatesKey)
+        }
+    }
+
+    /// Allows a fresh reminder after snooze or when the due date moves.
+    public static func clearRecords(for fileID: String, kind: DatedFact.Kind, isoDate: String, database: BrainDatabase) {
+        let id = identifier(fileID: fileID, kind: kind, isoDate: isoDate)
+        var sent = readSentIDs(from: database)
+        if sent.remove(id) != nil { writeSentIDs(sent, to: database) }
+        var planned = readPlannedFireDates(from: database)
+        if planned.removeValue(forKey: id) != nil { writePlannedFireDates(planned, to: database) }
     }
 
     public func sync(
@@ -560,13 +611,20 @@ public struct DatedFactNotificationScheduler: Sendable {
         sender.cancelAll()
         guard enabled else { return [] }
 
-        let sentIDs: Set<String> = {
-            guard let db = database,
-                  let raw = try? db.setting(forKey: Self.sentIDsKey),
-                  let data = raw.data(using: .utf8),
-                  let list = try? JSONDecoder().decode([String].self, from: data) else { return [] }
-            return Set(list)
-        }()
+        // A reminder that was planned and whose fire time has passed counts as sent,
+        // whether or not the user clicked it. This prevents daily repeats without clicks.
+        var sentIDs: Set<String> = database.map(Self.readSentIDs(from:)) ?? []
+        var plannedFireDates: [String: Double] = database.map(Self.readPlannedFireDates(from:)) ?? [:]
+        var stateChanged = false
+        for (id, fireEpoch) in plannedFireDates where fireEpoch <= now.timeIntervalSince1970 {
+            sentIDs.insert(id)
+            plannedFireDates.removeValue(forKey: id)
+            stateChanged = true
+        }
+        if stateChanged, let db = database {
+            Self.writeSentIDs(sentIDs, to: db)
+            Self.writePlannedFireDates(plannedFireDates, to: db)
+        }
 
         let startOfToday = calendar.startOfDay(for: now)
         let upcoming = store.upcoming(limit: 50, now: now)
@@ -582,7 +640,7 @@ public struct DatedFactNotificationScheduler: Sendable {
         var seen = Set<String>()
         var planned: [PlannedNotification] = []
         for fact in upcoming {
-            let id = "dowse.date.\(fact.fileID).\(fact.kind.rawValue).\(fact.isoDate)"
+            let id = Self.identifier(fileID: fact.fileID, kind: fact.kind, isoDate: fact.isoDate)
             guard seen.insert(id).inserted, !sentIDs.contains(id), let target = fact.parsedDate else { continue }
             // Never remind after the due date (Bug 20).
             if target < startOfToday { continue }
@@ -609,8 +667,14 @@ public struct DatedFactNotificationScheduler: Sendable {
                 fileID: fact.fileID,
                 path: fact.path,
                 pageNumber: fact.pageNumber,
-                sentence: fact.sentence
+                sentence: fact.sentence,
+                kind: fact.kind,
+                isoDate: fact.isoDate
             ))
+            plannedFireDates[id] = fireDate.timeIntervalSince1970
+        }
+        if let db = database {
+            Self.writePlannedFireDates(plannedFireDates, to: db)
         }
         sender.schedule(planned)
         return planned
@@ -618,15 +682,12 @@ public struct DatedFactNotificationScheduler: Sendable {
 
     public func markSent(identifier: String) {
         guard let db = database else { return }
-        var sent: Set<String> = {
-            guard let raw = try? db.setting(forKey: Self.sentIDsKey),
-                  let data = raw.data(using: .utf8),
-                  let list = try? JSONDecoder().decode([String].self, from: data) else { return [] }
-            return Set(list)
-        }()
+        var sent = Self.readSentIDs(from: db)
         sent.insert(identifier)
-        if let data = try? JSONEncoder().encode(sent.sorted()) {
-            try? db.setSetting(String(decoding: data, as: UTF8.self), forKey: Self.sentIDsKey)
+        Self.writeSentIDs(sent, to: db)
+        var planned = Self.readPlannedFireDates(from: db)
+        if planned.removeValue(forKey: identifier) != nil {
+            Self.writePlannedFireDates(planned, to: db)
         }
     }
 }

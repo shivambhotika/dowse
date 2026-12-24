@@ -75,11 +75,64 @@ struct AskEngineTests {
     func modelFailureAbstains() async throws {
         let engine = AskEngine(answerer: ScriptedAnswerer(output: "", shouldThrow: true))
         let response = try await engine.ask(question: "q", retrieve: retrieveChunks([chunk(1, file: "alpha.pdf"), chunk(2, file: "beta.pdf"), chunk(3, file: "gamma.pdf"), chunk(4, file: "delta.pdf")]))
-        guard case .abstained(let closest) = response.outcome else {
+        guard case .abstained(let closest, let closestIDs) = response.outcome else {
             Issue.record("expected abstained")
             return
         }
         #expect(closest == ["alpha.pdf", "beta.pdf", "gamma.pdf"])
+        #expect(closestIDs == ["file-1", "file-2", "file-3"])
+    }
+
+    @Test("Same-name files in different folders keep their real file IDs through /api/ask payload")
+    func duplicateNamesCarryRealFileIDs() async throws {
+        let first = RetrievedChunk(
+            chunkID: "chunk-a", fileID: "file-a",
+            fileName: "report.pdf", path: "/tmp/Documents/2025/report.pdf",
+            text: "completely unrelated notes about something else", pageNumber: 2
+        )
+        let second = RetrievedChunk(
+            chunkID: "chunk-b", fileID: "file-b",
+            fileName: "report.pdf", path: "/tmp/Documents/2026/report.pdf",
+            text: "another unrelated page without the requested term", pageNumber: 7
+        )
+        let engine = AskEngine(answerer: ScriptedAnswerer(output: "should not be called [1]."))
+        let response = try await engine.ask(
+            question: "when does my passport expire",
+            retrieve: retrieveChunks([first, second])
+        )
+        guard case .abstained(let closest, let closestIDs) = response.outcome else {
+            Issue.record("expected abstained, got \(response.outcome)")
+            return
+        }
+        #expect(closest == ["report.pdf", "report.pdf"])
+        #expect(closestIDs == ["file-a", "file-b"])
+
+        let payload = AskAPISerializer.object(from: response, latencyMs: 12.34)
+        let items = try #require(payload["closestFileItems"] as? [[String: Any]])
+        #expect(items.count == 2)
+        #expect(items[0]["fileName"] as? String == "report.pdf")
+        #expect(items[0]["fileID"] as? String == "file-a")
+        #expect(items[1]["fileName"] as? String == "report.pdf")
+        #expect(items[1]["fileID"] as? String == "file-b")
+    }
+
+    @Test("Answered /api/ask sources include the retrieval file ID")
+    func answeredSourcesCarryFileID() async throws {
+        let engine = AskEngine(answerer: ScriptedAnswerer(output: "Found it [1]."))
+        let response = try await engine.ask(
+            question: "q",
+            retrieve: retrieveChunks([
+                RetrievedChunk(
+                    chunkID: "chunk-lease", fileID: "lease-id-123",
+                    fileName: "lease.pdf", path: "/tmp/lease.pdf",
+                    text: "The lease renews 10 Jan 2027.", pageNumber: 4
+                )
+            ])
+        )
+        let payload = AskAPISerializer.object(from: response, latencyMs: 5)
+        let sources = try #require(payload["sources"] as? [[String: Any]])
+        #expect(sources.first?["fileID"] as? String == "lease-id-123")
+        #expect(sources.first?["pageNumber"] as? Int == 4)
     }
 
     @Test("Wholly uncited output is unanswerable, never presented as an answer")

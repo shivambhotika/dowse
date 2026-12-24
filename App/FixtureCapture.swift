@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import ScreenCaptureKit
+import GRDB
 import Engine
 import AppUI
 import DesignSystem
@@ -20,6 +21,9 @@ import DesignSystem
 /// keeps every capture deterministic; the UI test drives the matrix.
 @MainActor
 enum FixtureCapture {
+    /// Keeps the "hold" window alive while it is open.
+    @MainActor private static var heldWindow: NSWindow?
+
 
     /// CI debugging trail: every significant step and failure is appended to
     /// capture-log.txt in the output directory, since fixture-mode stderr is not
@@ -88,6 +92,28 @@ enum FixtureCapture {
         do {
             let fixture = try FixtureData(state: state)
             try fixture.seed()
+
+            // "hold" keeps the real window open on the made-up files, for clicking through by hand.
+            if configuration.screen == "hold" {
+                try state.database.setSetting("1", forKey: "hasCompletedFirstRun")
+                try await fixture.seedDocuments()
+                NSApp.appearance = NSAppearance(named: configuration.appearance)
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 740),
+                                      styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
+                                      backing: .buffered, defer: false)
+                window.titleVisibility = .hidden
+                window.titlebarAppearsTransparent = true
+                window.isReleasedWhenClosed = false
+                window.contentViewController = NSHostingController(rootView: DowseMainWindow(state: state))
+                window.setContentSize(NSSize(width: 1120, height: 740))
+                window.center()
+                heldWindow = window
+                NSApp.unhide(nil)
+                window.orderFrontRegardless()
+                NSApp.windows.filter { $0 !== window && $0.frame.width > 400 }.forEach { $0.orderOut(nil) }
+                log("holding", to: configuration)
+                return
+            }
 
             let appearances: [(suffix: String, name: NSAppearance.Name)] =
                 ["all", "states"].contains(configuration.screen)
@@ -159,10 +185,22 @@ enum FixtureCapture {
                 try await captureWindow(
                     rootView: DowseMainWindow(state: fixture.state, selection: section),
                     size: NSSize(width: 1000, height: 640),
-                    named: "window-\(section.rawValue.lowercased())-\(suffix)",
+                    named: "window-\(section.rawValue.lowercased().replacingOccurrences(of: " ", with: "-"))-\(suffix)",
                     configuration: configuration,
                     appearance: appearance
                 )
+            }
+            // The states that matter most inside a page, and the smallest window size allowed.
+            let extras: [(String, AnyView, NSSize)] = [
+                ("search-results", AnyView(SearchPageView(state: fixture.state, query: "lease renewal")), NSSize(width: 860, height: 640)),
+                ("search-answer", AnyView(SearchPageView(state: fixture.state, query: "What is the monthly rent for the lease?", askNow: true)), NSSize(width: 860, height: 640)),
+                ("search-empty", AnyView(SearchPageView(state: fixture.state, query: "zebra crossing permit")), NSSize(width: 860, height: 640)),
+                ("cleanup-files", AnyView(LiveCleanupView(state: fixture.state, openGroup: .duplicates)), NSSize(width: 860, height: 640)),
+                ("home-small", AnyView(DowseMainWindow(state: fixture.state, selection: .home)), NSSize(width: 900, height: 560))
+            ]
+            for (name, view, size) in extras {
+                try await captureWindow(rootView: view.frame(width: size.width, height: size.height), size: size,
+                                        named: "window-\(name)-\(suffix)", configuration: configuration, appearance: appearance)
             }
         case "keyboard-check":
             if suffix == "dark" { try await checkKeyboard(fixture: fixture, configuration: configuration) }
@@ -438,6 +476,8 @@ enum FixtureCapture {
         window.appearance = appearance
         window.center()
         window.orderFront(nil)
+        // Pages load their files and thumbnails after they appear.
+        if named.hasPrefix("window-") { try await pause(1.5) }
         try await settle()
         try await capture(window: window, named: named, configuration: configuration)
         window.orderOut(nil)
@@ -647,6 +687,19 @@ final class FixtureData {
         try Self.writePDF(["Sample travel passport.\nExpiry date: 14 March 2031."], to: downloads.appendingPathComponent("Sample passport.pdf"))
         try Self.writePDF(["City Dental receipt\nTotal paid $84.00 on 3 May 2026."], to: downloads.appendingPathComponent("City Dental receipt.pdf"))
         try Self.writePDF(["Harbour Air booking\nBooking reference REF-7K2M9 for 12 June 2026."], to: downloads.appendingPathComponent("Harbour Air ticket.pdf"))
+        // Dates close to today, so Home and Coming Up always have something due.
+        func inDays(_ days: Int) -> String {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_GB")
+            formatter.dateFormat = "d MMMM yyyy"
+            return formatter.string(from: Calendar.current.date(byAdding: .day, value: days, to: Date()) ?? Date())
+        }
+        try Self.writePDF(["Northwind Electricity\nAccount for 14 Harbour Street.\nPayment is due by \(inDays(4)).\nAmount to pay is $62.10."],
+                          to: downloads.appendingPathComponent("Electricity bill.pdf"))
+        try Self.writePDF(["Car insurance\nYour policy renews on \(inDays(25)).\nNo action is needed to continue."],
+                          to: documents.appendingPathComponent("Car insurance.pdf"))
+        let archive = Data((0..<3_000_000).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+        for name in ["Holiday photos.zip", "Holiday photos copy.zip"] { try archive.write(to: downloads.appendingPathComponent(name)) }
         let texts: [(URL, String)] = [
             (documents.appendingPathComponent("Dentist letter.txt"), "Your dentist appointment date is 12 February 2027 at 09:30."),
             (documents.appendingPathComponent("Calendar notes.txt"), "Dentist appointment date moved to 19 February 2027."),
@@ -666,6 +719,16 @@ final class FixtureData {
             savedRules.append(rule)
         }
         try state.database.setSetting(String(decoding: try JSONEncoder().encode(savedRules), as: UTF8.self), forKey: "savedRulesJSON")
+        // Files that have been around for a while, so suggestions and Clean Up have something to show.
+        let shot = downloads.appendingPathComponent("Screenshot 2026-05-03 at 10.12.44.png")
+        try Data("fixture screenshot".utf8).write(to: shot)
+        state.indexSingleFile(url: shot)
+        try state.database.write { db in
+            let old = Date().timeIntervalSince1970 - 150 * 86_400
+            try db.execute(sql: "UPDATE files SET created_at = ?, added_at = ? WHERE current_path LIKE '%/Downloads/%'", arguments: [old, old])
+            try db.execute(sql: "UPDATE files SET modified_at = ? WHERE file_name LIKE 'Screenshot%'", arguments: [old])
+            try db.execute(sql: "UPDATE files SET sha256 = 'fixture-holiday' WHERE file_name LIKE 'Holiday photos%'")
+        }
         try await Task.sleep(for: .seconds(6))
         state.toastMessage = nil
         state.refreshInboxCount()

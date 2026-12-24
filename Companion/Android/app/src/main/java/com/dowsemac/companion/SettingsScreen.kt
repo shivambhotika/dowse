@@ -2,6 +2,7 @@ package com.dowsemac.companion
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -17,10 +18,12 @@ fun SettingsScreen(
     isConnected: Boolean,
     serverUrl: String,
     fingerprint: String?,
+    onRemoveVault: () -> Unit,
     onDisconnect: () -> Unit,
     onDone: () -> Unit
 ) {
     var showAdvanced by remember { mutableStateOf(false) }
+    var showVaultConfirm by remember { mutableStateOf(false) }
     var showDisconnectConfirm by remember { mutableStateOf(false) }
 
     BackHandler(onBack = onDone)
@@ -36,7 +39,7 @@ fun SettingsScreen(
         }
     ) { padding ->
         Column(
-            modifier = Modifier.padding(padding).padding(20.dp).fillMaxSize(),
+            modifier = Modifier.padding(padding).fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -59,6 +62,12 @@ fun SettingsScreen(
             }
             HorizontalDivider()
             OutlinedButton(
+                onClick = { showVaultConfirm = true },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            ) {
+                Text("Remove Saved Papers", color = MaterialTheme.colorScheme.error)
+            }
+            OutlinedButton(
                 onClick = { showDisconnectConfirm = true },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
             ) {
@@ -80,11 +89,25 @@ fun SettingsScreen(
         }
     }
 
+    if (showVaultConfirm) {
+        AlertDialog(
+            onDismissRequest = { showVaultConfirm = false },
+            title = { Text("Remove all papers in the Vault?") },
+            text = { Text("Files on your Mac are not touched.") },
+            confirmButton = {
+                TextButton(onClick = { showVaultConfirm = false; onRemoveVault() }) {
+                    Text("Remove", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = { TextButton(onClick = { showVaultConfirm = false }) { Text("Cancel") } }
+        )
+    }
+
     if (showDisconnectConfirm) {
         AlertDialog(
             onDismissRequest = { showDisconnectConfirm = false },
             title = { Text("Disconnect from $macHost?") },
-            text = { Text("You can pair again any time from Dowse on your Mac.") },
+            text = { Text("Papers in your Vault stay on this phone. You can see them again after you pair.") },
             confirmButton = {
                 TextButton(onClick = { showDisconnectConfirm = false; onDisconnect() }) {
                     Text("Disconnect", color = MaterialTheme.colorScheme.error)

@@ -40,3 +40,27 @@ targets:
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: "24Z2B23848"
         IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+
+  DowseMobileTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: DowseMobileTests
+    dependencies:
+      - target: DowseMobile
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.dowsemac.mobile.tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.9"
+        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+schemes:
+  DowseMobile:
+    build:
+      targets:
+        DowseMobile: all
+        DowseMobileTests: [test]
+    test:
+      targets:
+        - DowseMobileTests

@@ -1,6 +1,5 @@
 package com.dowsemac.companion
 
-import android.content.Intent
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -8,35 +7,34 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import java.io.File
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SearchScreen(
     client: DowseApiClient,
     vm: DowseViewModel,
-    onOpenSettings: () -> Unit
+    files: FileActions
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var downloadJob by remember { mutableStateOf<Job?>(null) }
-    var downloadingName by remember { mutableStateOf<String?>(null) }
-    var openError by remember { mutableStateOf<String?>(null) }
-
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(vm.focusSearch) {
+        if (vm.focusSearch) {
+            focus.requestFocus()
+            vm.focusSearch = false
+        }
+    }
     val filters = listOf(
         "all" to "All",
         "pdf" to "PDFs",
@@ -51,53 +49,15 @@ fun SearchScreen(
         }
     }
 
-    fun openOrShare(fileID: String, fileName: String, shareOnly: Boolean) {
-        downloadJob?.cancel()
-        openError = null
-        downloadingName = fileName
-        downloadJob = scope.launch {
-            try {
-                val out = client.downloadFile(fileID, fileName, File(context.cacheDir, "shared_files"))
-                try {
-                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", out)
-                    val intent = if (shareOnly) {
-                        Intent(Intent.ACTION_SEND).apply {
-                            type = context.contentResolver.getType(uri) ?: "*/*"
-                            putExtra(Intent.EXTRA_STREAM, uri)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                    } else {
-                        Intent(Intent.ACTION_VIEW).apply {
-                            setDataAndType(uri, context.contentResolver.getType(uri) ?: "*/*")
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                    }
-                    context.startActivity(Intent.createChooser(intent, if (shareOnly) "Share file" else "Open file"))
-                } catch (_: Exception) {
-                    openError = "This file couldn't be opened on this phone."
-                }
-            } catch (_: kotlinx.coroutines.CancellationException) {
-                // Cancelling must not show an error (Bug 15).
-            } catch (e: Exception) {
-                openError = DowseApiClient.friendlyError(e)
-            } finally {
-                downloadingName = null
-            }
-        }
-    }
-
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("Search", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            IconButton(onClick = onOpenSettings) {
-                Icon(Icons.Outlined.Settings, contentDescription = "Settings")
-            }
         }
 
-        OutlinedTextField(
+        TextField(
             value = vm.query,
             onValueChange = { vm.onQueryChange(it, client) },
             placeholder = { Text("Search your Mac") },
@@ -110,7 +70,14 @@ fun SearchScreen(
                 }
             },
             singleLine = true,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+            shape = CircleShape,
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent
+            ),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).focusRequester(focus)
         )
 
         Row(
@@ -124,24 +91,6 @@ fun SearchScreen(
                     label = { Text(label) }
                 )
             }
-        }
-
-        if (downloadingName != null) {
-            Surface(color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), shape = MaterialTheme.shapes.small) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Text("Opening $downloadingName…", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { downloadJob?.cancel(); downloadingName = null }) { Text("Cancel") }
-                }
-            }
-        }
-
-        if (openError != null) {
-            Text(openError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         }
 
         if (vm.searchError != null && (vm.results.isNotEmpty() || vm.recentFiles.isNotEmpty())) {
@@ -184,47 +133,12 @@ fun SearchScreen(
             vm.query.isNotBlank() -> {
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(vm.results, key = { "${it.fileID}:${it.pageNumber ?: 0}" }) { hit ->
-                        SearchHitRow(
-                            hit = hit,
-                            onTap = { openOrShare(hit.fileID, hit.fileName, shareOnly = false) },
-                            onLongPress = { openOrShare(hit.fileID, hit.fileName, shareOnly = true) }
-                        )
-                        HorizontalDivider()
+                        SearchHitRow(hit, files)
                     }
                 }
             }
             else -> {
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    if (vm.comingUp.isNotEmpty()) {
-                        item {
-                            Text(
-                                "Coming Up",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = oreTextColor(),
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-                            )
-                        }
-                        items(vm.comingUp, key = { it.id }) { item ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .combinedClickable(
-                                        onClick = { openOrShare(item.fileID, item.fileName, shareOnly = false) },
-                                        onLongClick = { openOrShare(item.fileID, item.fileName, shareOnly = true) }
-                                    )
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Icon(Icons.Outlined.CalendarToday, contentDescription = null, tint = oreTextColor(), modifier = Modifier.size(20.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(item.fileName, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("${item.kindLabel} · ${item.displayDate}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                            HorizontalDivider()
-                        }
-                    }
                     item {
                         Text(
                             "Recent",
@@ -234,12 +148,7 @@ fun SearchScreen(
                         )
                     }
                     items(vm.recentFiles, key = { "rec-${it.fileID}" }) { hit ->
-                        SearchHitRow(
-                            hit = hit,
-                            onTap = { openOrShare(hit.fileID, hit.fileName, shareOnly = false) },
-                            onLongPress = { openOrShare(hit.fileID, hit.fileName, shareOnly = true) }
-                        )
-                        HorizontalDivider()
+                        SearchHitRow(hit, files)
                     }
                 }
             }
@@ -249,34 +158,31 @@ fun SearchScreen(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SearchHitRow(hit: SearchHit, onTap: () -> Unit, onLongPress: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .combinedClickable(onClick = onTap, onLongClick = onLongPress)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Icon(fileIcon(hit.fileName), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp).size(22.dp))
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(hit.fileName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (hit.snippet.isNotBlank()) {
-                Text(hit.snippet, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+private fun SearchHitRow(hit: SearchHit, files: FileActions) {
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(onClick = { files.open(hit.fileID, hit.fileName) }, onLongClickLabel = "More", onLongClick = { menu = true })
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            FileBadge(hit.fileName)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(hit.fileName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (hit.snippet.isNotBlank()) {
+                    Text(hit.snippet, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                val meta = listOfNotNull(
+                    friendlyLocation(hit.path),
+                    hit.pageNumber?.let { "Page $it" },
+                    "In iCloud".takeIf { hit.isICloudOffloaded }
+                ).joinToString(" · ")
+                Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            val meta = buildString {
-                append(friendlyLocation(hit.path))
-                if (hit.pageNumber != null) append(" · Page ${hit.pageNumber}")
-                if (hit.isICloudOffloaded) append(" · In iCloud")
-            }
-            Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        FileMenu(menu, { menu = false }, files, hit.fileID, hit.fileName)
     }
-}
-
-private fun fileIcon(name: String): ImageVector = when (name.substringAfterLast('.', "").lowercase()) {
-    "pdf" -> Icons.Outlined.PictureAsPdf
-    "png", "jpg", "jpeg", "heic" -> Icons.Outlined.Image
-    "swift", "kt", "py", "js", "ts", "json" -> Icons.Outlined.Code
-    else -> Icons.Outlined.Description
 }

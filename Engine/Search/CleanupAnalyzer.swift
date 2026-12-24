@@ -129,6 +129,31 @@ public struct CleanupAnalyzer: Sendable {
         public var isEmpty: Bool {
             duplicateGroups.isEmpty && redundantInstallers.isEmpty && oldScreenshots.isEmpty && nearDuplicates.isEmpty
         }
+
+        /// Leaves out files that are no longer there. The index hears about a moved or
+        /// trashed file a moment later, and until then a group could offer the last copy.
+        public func onDiskOnly(
+            exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+        ) -> Findings {
+            Findings(
+                duplicateGroups: duplicateGroups.compactMap { group in
+                    let files = group.files.filter { exists($0.path) }
+                    guard files.count > 1 else { return nil }
+                    if files.count == group.files.count { return group }
+                    return DuplicateGroup(
+                        sha256: group.sha256,
+                        files: files,
+                        reclaimableBytes: CleanupSafety.reclaimableBytes(
+                            keptPath: files[0].path,
+                            candidatePaths: files.dropFirst().map { ($0.path, $0.byteSize) }
+                        )
+                    )
+                },
+                redundantInstallers: redundantInstallers.filter { exists($0.path) },
+                oldScreenshots: oldScreenshots.filter { exists($0.path) },
+                nearDuplicates: nearDuplicates.filter { exists($0.first.path) && exists($0.second.path) }
+            )
+        }
     }
 
     private let database: BrainDatabase

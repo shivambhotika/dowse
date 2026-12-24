@@ -24,6 +24,12 @@ struct VaultItem: Codable, Identifiable, Equatable {
     }
 }
 
+struct VaultSaveFailure: Identifiable, Equatable {
+    let file: EssentialFile
+    let reason: String
+    var id: String { file.fileID }
+}
+
 /// Hardware-encrypted offline Essentials Vault on iPhone.
 /// Files are saved under `Documents/DowseVault/` with `FileProtectionType.completeUnlessOpen`,
 /// excluded from device backups, and strictly gated behind Face ID / Touch ID / device passcode.
@@ -34,24 +40,28 @@ final class EssentialsVault: ObservableObject {
     @Published var isSyncing = false
     @Published var statusText = "Locked · On-device encrypted"
     @Published var perFileStatus: [String: String] = [:]
+    @Published var failedSaves: [VaultSaveFailure] = []
 
-    private static let vaultDir: URL = {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        var dir = docs.appendingPathComponent("DowseVault", isDirectory: true)
+    private let vaultDir: URL
+
+    private var manifestURL: URL { vaultDir.appendingPathComponent("manifest.json") }
+
+    init(storageRoot: URL? = nil) {
+        if let storageRoot {
+            vaultDir = storageRoot
+        } else {
+            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            vaultDir = docs.appendingPathComponent("DowseVault", isDirectory: true)
+        }
         try? FileManager.default.createDirectory(
-            at: dir,
+            at: vaultDir,
             withIntermediateDirectories: true,
             attributes: [.protectionKey: FileProtectionType.completeUnlessOpen]
         )
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
+        var dir = vaultDir
         try? dir.setResourceValues(values)
-        return dir
-    }()
-
-    private static let manifestURL: URL = vaultDir.appendingPathComponent("manifest.json")
-
-    init() {
         loadManifest()
     }
 
@@ -84,164 +94,213 @@ final class EssentialsVault: ObservableObject {
 
     func localURL(for item: VaultItem) -> URL? {
         let safe = Self.sanitizeFileName(item.localFileName)
-        let url = Self.vaultDir.appendingPathComponent(safe)
+        let url = vaultDir.appendingPathComponent(safe)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
     /// Copies ONLY the explicitly selected files into the encrypted Vault (never anything unselected).
     func syncSelected(_ selected: [EssentialFile], from client: DowseCompanionClient) async {
+        await syncPicked(selected) { file in
+            try await client.downloadFile(fileID: file.fileID, fileName: file.fileName)
+        }
+    }
+
+    /// Same flow as `syncSelected`, with the download injectable for tests.
+    func syncPicked(_ selected: [EssentialFile], download: (EssentialFile) async throws -> URL) async {
         guard !selected.isEmpty else { return }
         isSyncing = true
         defer { isSyncing = false }
+        let selectedIDs = Set(selected.map(\.fileID))
+        failedSaves.removeAll { selectedIDs.contains($0.file.fileID) }
         var savedCount = 0
+
         for file in selected {
+            perFileStatus[file.fileID] = "Saving"
             if file.isICloudOffloaded == true {
-                perFileStatus[file.fileID] = "In iCloud"
+                recordFailure(file, reason: "Still in iCloud on your Mac.")
                 continue
             }
-            perFileStatus[file.fileID] = "Saving"
             do {
-                let tmp = try await client.downloadFile(fileID: file.fileID, fileName: file.fileName)
+                let tmp = try await download(file)
                 try saveLocalFile(tmp, fileID: file.fileID, fileName: file.fileName, category: file.category ?? "other")
                 perFileStatus[file.fileID] = "Saved"
+                failedSaves.removeAll { $0.file.fileID == file.fileID }
                 savedCount += 1
             } catch CompanionClientError.downloadingFromICloud {
-                perFileStatus[file.fileID] = "In iCloud"
+                recordFailure(file, reason: "Still in iCloud on your Mac.")
             } catch {
-                perFileStatus[file.fileID] = "Couldn't save"
+                recordFailure(file, reason: Self.plainReason(for: error))
             }
         }
-        statusText = savedCount == 0 ? "Nothing saved" : "Saved \(savedCount) of \(selected.count)"
+        if failedSaves.isEmpty {
+            statusText = "Saved \(savedCount) of \(selected.count)"
+        } else if savedCount == 0 {
+            statusText = "Nothing saved"
+        } else {
+            statusText = "Saved \(savedCount) of \(selected.count) · \(failedSaves.count) failed"
+        }
+    }
+
+    func retrySave(_ failure: VaultSaveFailure, from client: DowseCompanionClient) async {
+        guard !isSyncing else { return }
+        await syncSelected([failure.file], from: client)
+    }
+
+    private func recordFailure(_ file: EssentialFile, reason: String) {
+        perFileStatus[file.fileID] = reason
+        failedSaves.removeAll { $0.file.fileID == file.fileID }
+        failedSaves.append(VaultSaveFailure(file: file, reason: reason))
+    }
+
+    static func plainReason(for error: Error) -> String {
+        if let clientError = error as? CompanionClientError {
+            switch clientError {
+            case .serverError(let code) where code == 404 || code == 410:
+                return "This file is no longer on your Mac."
+            case .serverError(let code):
+                return "Your Mac couldn't send this file (error \(code))."
+            case .downloadingFromICloud(let msg):
+                return msg
+            case .unreachable(let mac):
+                return "Can't reach \(mac). It may be asleep or on another network."
+            case .accessRemoved:
+                return "Pair with your Mac again."
+            case .invalidCode(let msg):
+                return msg
+            case .invalidAddress:
+                return "Use a valid local Wi-Fi or Tailscale address."
+            case .keychainSaveFailed:
+                return "Couldn't save this file on your iPhone."
+            }
+        }
+        if let cocoa = error as? CocoaError {
+            switch cocoa.code {
+            case .fileNoSuchFile, .fileReadNoSuchFile:
+                return "The downloaded file was missing."
+            case .fileWriteNoPermission, .fileWriteVolumeReadOnly:
+                return "Couldn't write to the Vault on this iPhone."
+            default:
+                break
+            }
+        }
+        let message = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        return message.isEmpty ? "Couldn't save this file." : message
+    }
+
+    /// Used from previews: resolves the real category, never changing an already-saved file's category.
+    func saveFromPreview(
+        _ sourceURL: URL,
+        fileID: String,
+        fileName: String,
+        knownCategory: String?,
+        client: DowseCompanionClient
+    ) async throws {
+        let known = knownCategory.flatMap { $0.isEmpty || $0 == "other" ? nil : $0 }
+        try await saveFromPreview(
+            sourceURL,
+            fileID: fileID,
+            fileName: fileName,
+            knownCategory: known,
+            categoryFetcher: { try await client.fetchFileCategory(fileID: $0) }
+        )
+    }
+
+    /// Testable core of preview saving. An already-saved file always keeps its category;
+    /// otherwise the real category is preferred over the `"other"` fallback.
+    func saveFromPreview(
+        _ sourceURL: URL,
+        fileID: String,
+        fileName: String,
+        knownCategory: String?,
+        categoryFetcher: (String) async throws -> String
+    ) async throws {
+        let category: String
+        if let existing = items.first(where: { $0.fileID == fileID }) {
+            category = existing.category
+        } else if let known = knownCategory, !known.isEmpty {
+            category = known
+        } else if let fetched = try? await categoryFetcher(fileID), !fetched.isEmpty {
+            category = fetched
+        } else {
+            category = "other"
+        }
+        try saveLocalFile(sourceURL, fileID: fileID, fileName: fileName, category: category)
     }
 
     /// Saves a single already-downloaded file into the encrypted Vault.
+    /// Succeeds only after both the file and manifest are written.
     func saveLocalFile(_ sourceURL: URL, fileID: String, fileName: String, category: String = "other") throws {
-        let vaultDir = try vaultDirectory()
+        let dir = try vaultDirectory()
         let safe = Self.sanitizeFileName(fileName)
-        let dest = vaultDir.appendingPathComponent("\(fileID)_\(safe)")
+        let dest = dir.appendingPathComponent("\(fileID)_\(safe)")
         if FileManager.default.fileExists(atPath: dest.path) {
             try FileManager.default.removeItem(at: dest)
         }
-        let attrs = try FileManager.default.attributesOfItem(atPath: sourceURL.path)
-        let size = (attrs[.size] as? Int64) ?? 0
         try FileManager.default.copyItem(at: sourceURL, to: dest)
-        try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUnlessOpen], ofItemAtPath: dest.path)
-        var rvals = URLResourceValues()
-        rvals.isExcludedFromBackup = true
-        var mutableDest = dest
-        try? mutableDest.setResourceValues(rvals)
+        do {
+            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUnlessOpen], ofItemAtPath: dest.path)
+            var rvals = URLResourceValues()
+            rvals.isExcludedFromBackup = true
+            var mutableDest = dest
+            try? mutableDest.setResourceValues(rvals)
 
-        let ext = (fileName as NSString).pathExtension.lowercased()
-        let item = VaultItem(
-            fileID: fileID,
-            fileName: fileName,
-            ext: ext,
-            category: category,
-            byteSize: size,
-            modifiedAt: nil,
-            pinnedAt: Date().timeIntervalSince1970,
-            localFileName: dest.lastPathComponent
-        )
-        items.removeAll { $0.fileID == fileID }
-        items.append(item)
-        saveManifest()
+            let attrs = try FileManager.default.attributesOfItem(atPath: dest.path)
+            let size = (attrs[.size] as? Int64) ?? 0
+            let ext = (fileName as NSString).pathExtension.lowercased()
+            // Never change the category of a file already in the Vault.
+            let finalCategory = items.first(where: { $0.fileID == fileID })?.category ?? category
+            let item = VaultItem(
+                fileID: fileID,
+                fileName: fileName,
+                ext: ext,
+                category: finalCategory,
+                byteSize: size,
+                modifiedAt: nil,
+                pinnedAt: Date().timeIntervalSince1970,
+                localFileName: dest.lastPathComponent
+            )
+            let previous = items
+            items.removeAll { $0.fileID == fileID }
+            items.append(item)
+            do {
+                try saveManifest()
+            } catch {
+                items = previous
+                try? FileManager.default.removeItem(at: dest)
+                throw error
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: dest)
+            throw error
+        }
     }
 
     private func vaultDirectory() throws -> URL {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let dir = docs.appendingPathComponent("DowseVault", isDirectory: true)
-        if !FileManager.default.fileExists(atPath: dir.path) {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: vaultDir.path) {
+            try FileManager.default.createDirectory(at: vaultDir, withIntermediateDirectories: true)
         }
         var rvals = URLResourceValues()
         rvals.isExcludedFromBackup = true
-        var mutableDir = dir
+        var mutableDir = vaultDir
         try? mutableDir.setResourceValues(rvals)
-        return dir
-    }
-
-    func syncEssentials(from client: DowseCompanionClient) async {
-        isSyncing = true
-        statusText = "Syncing from Mac…"
-        defer { isSyncing = false }
-
-        let essentials: [EssentialFile]
-        do {
-            essentials = try await client.fetchEssentials()
-        } catch {
-            statusText = "Mac unreachable (offline cache ready)"
-            return
-        }
-        var synced = 0
-        var skippedICloud = 0
-        var failed = 0
-        for entry in essentials {
-            if entry.isICloudOffloaded == true {
-                skippedICloud += 1
-                continue
-            }
-            let incomingSize = entry.byteSize ?? 0
-            let incomingMod = entry.modifiedAt ?? 0
-            if let existing = items.first(where: { $0.fileID == entry.fileID }),
-               existing.byteSize == incomingSize,
-               (existing.modifiedAt ?? 0) == incomingMod,
-               localURL(for: existing) != nil {
-                synced += 1
-                continue
-            }
-            var tempURL: URL?
-            do {
-                let downloaded = try await client.downloadFile(fileID: entry.fileID, fileName: entry.fileName)
-                tempURL = downloaded
-                let safeLocal = Self.sanitizeFileName("\(entry.fileID)-\(entry.fileName)")
-                let dest = Self.vaultDir.appendingPathComponent(safeLocal)
-                try? FileManager.default.removeItem(at: dest)
-                try FileManager.default.moveItem(at: downloaded, to: dest)
-                tempURL = nil
-                try FileManager.default.setAttributes(
-                    [.protectionKey: FileProtectionType.completeUnlessOpen],
-                    ofItemAtPath: dest.path
-                )
-                let item = VaultItem(
-                    fileID: entry.fileID,
-                    fileName: entry.fileName,
-                    ext: entry.ext ?? "",
-                    category: entry.category ?? "other",
-                    byteSize: incomingSize,
-                    modifiedAt: incomingMod > 0 ? incomingMod : nil,
-                    pinnedAt: Date().timeIntervalSince1970,
-                    localFileName: safeLocal
-                )
-                items.removeAll { $0.fileID == entry.fileID }
-                items.append(item)
-                synced += 1
-            } catch {
-                if let tempURL { try? FileManager.default.removeItem(at: tempURL) }
-                failed += 1
-            }
-        }
-        saveManifest()
-        var parts = ["\(synced) saved"]
-        if skippedICloud > 0 { parts.append("\(skippedICloud) in iCloud") }
-        if failed > 0 { parts.append("\(failed) failed") }
-        statusText = parts.joined(separator: " · ")
+        return vaultDir
     }
 
     func remove(item: VaultItem) {
-        let dest = Self.vaultDir.appendingPathComponent(Self.sanitizeFileName(item.localFileName))
+        let dest = vaultDir.appendingPathComponent(Self.sanitizeFileName(item.localFileName))
         try? FileManager.default.removeItem(at: dest)
         items.removeAll { $0.fileID == item.fileID }
-        saveManifest()
+        try? saveManifest()
         statusText = "\(items.count) offline · Encrypted"
     }
 
     func removeAll() {
         for item in items {
-            let dest = Self.vaultDir.appendingPathComponent(Self.sanitizeFileName(item.localFileName))
+            let dest = vaultDir.appendingPathComponent(Self.sanitizeFileName(item.localFileName))
             try? FileManager.default.removeItem(at: dest)
         }
         items.removeAll()
-        saveManifest()
+        try? saveManifest()
         statusText = "0 offline · Encrypted"
     }
 
@@ -256,7 +315,7 @@ final class EssentialsVault: ObservableObject {
     }
 
     private func loadManifest() {
-        guard let data = try? Data(contentsOf: Self.manifestURL),
+        guard let data = try? Data(contentsOf: manifestURL),
               let decoded = try? JSONDecoder().decode([VaultItem].self, from: data) else {
             items = []
             return
@@ -264,9 +323,8 @@ final class EssentialsVault: ObservableObject {
         items = decoded.filter { localURL(for: $0) != nil }
     }
 
-    private func saveManifest() {
-        if let data = try? JSONEncoder().encode(items) {
-            try? data.write(to: Self.manifestURL, options: [.atomic, .completeFileProtectionUnlessOpen])
-        }
+    private func saveManifest() throws {
+        let data = try JSONEncoder().encode(items)
+        try data.write(to: manifestURL, options: [.atomic, .completeFileProtectionUnlessOpen])
     }
 }

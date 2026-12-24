@@ -260,9 +260,12 @@ struct PDFJumpPreview: NSViewRepresentable {
                 } ?? hits
                 let chosen = scoped.isEmpty ? hits : scoped
                 if !chosen.isEmpty {
+                    // Gold always means "this is the proof".
+                    for hit in chosen { hit.color = NSColor(DesignSystem.ore).withAlphaComponent(0.55) }
                     pdfView.highlightedSelections = chosen
-                    if let first = chosen.first {
-                        pdfView.go(to: first)
+                    if let first = chosen.first, let page = first.pages.first {
+                        // Leave some of the page above the sentence, so it can be read in place.
+                        pdfView.go(to: first.bounds(for: page).insetBy(dx: 0, dy: -120), on: page)
                         return
                     }
                 }

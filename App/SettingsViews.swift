@@ -187,7 +187,7 @@ private struct FoldersSettingsTab: View {
                                 Task { @MainActor in
                                     if granted {
                                         notificationStatus = nil
-                                        _ = DatedFactNotificationScheduler(store: DatedFactStore(database: state.database))
+                                        _ = DatedFactNotificationScheduler(store: DatedFactStore(database: state.database), database: state.database)
                                             .sync(enabled: true, showDocumentNames: notificationsShowNames, sender: MacNotificationSender())
                                     } else {
                                         notificationsEnabled = false
@@ -197,7 +197,7 @@ private struct FoldersSettingsTab: View {
                             }
                         } else {
                             notificationStatus = nil
-                            _ = DatedFactNotificationScheduler(store: DatedFactStore(database: state.database))
+                            _ = DatedFactNotificationScheduler(store: DatedFactStore(database: state.database), database: state.database)
                                 .sync(enabled: false, showDocumentNames: false, sender: MacNotificationSender())
                         }
                     }
@@ -207,7 +207,7 @@ private struct FoldersSettingsTab: View {
                     .padding(.leading, 18)
                     .onChange(of: notificationsShowNames) { _, show in
                         if notificationsEnabled {
-                            _ = DatedFactNotificationScheduler(store: DatedFactStore(database: state.database))
+                            _ = DatedFactNotificationScheduler(store: DatedFactStore(database: state.database), database: state.database)
                                 .sync(enabled: true, showDocumentNames: show, sender: MacNotificationSender())
                         }
                     }
@@ -282,7 +282,9 @@ struct MacNotificationSender: NotificationDelivering {
                 "fileID": item.fileID,
                 "path": item.path,
                 "pageNumber": item.pageNumber ?? 0,
-                "sentence": item.sentence
+                "sentence": item.sentence,
+                "kind": item.kind.rawValue,
+                "isoDate": item.isoDate
             ]
             let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: item.fireDate)
             let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)

@@ -49,6 +49,7 @@ public struct AskResponse: Sendable, Equatable {
         public var id: String { chunkID }
         public var index: Int
         public var chunkID: String
+        public var fileID: String
         public var fileName: String
         public var path: String
         public var pageNumber: Int?
@@ -59,6 +60,7 @@ public struct AskResponse: Sendable, Equatable {
         public init(
             index: Int,
             chunkID: String,
+            fileID: String = "",
             fileName: String,
             path: String,
             pageNumber: Int? = nil,
@@ -68,6 +70,7 @@ public struct AskResponse: Sendable, Equatable {
         ) {
             self.index = index
             self.chunkID = chunkID
+            self.fileID = fileID
             self.fileName = fileName
             self.path = path
             self.pageNumber = pageNumber
@@ -96,7 +99,9 @@ public struct AskResponse: Sendable, Equatable {
     public enum Outcome: Sendable, Equatable {
         case answered(Answer)
         /// "I couldn't find that" plus the closest files retrieval could offer.
-        case abstained(closestFiles: [String])
+        /// `closestFileIDs` runs parallel to `closestFiles` so duplicate names still open
+        /// the exact file retrieval saw.
+        case abstained(closestFiles: [String], closestFileIDs: [String] = [])
         /// The model produced nothing verifiable — retrieval was fine, generation wasn't.
         case unanswerable
     }
@@ -134,7 +139,7 @@ public struct AskEngine: Sendable {
         // Low confidence: nothing retrieved, or barely anything. Abstain honestly
         // with the closest file names there were.
         if chunks.count < minimumChunks {
-            return AskResponse(outcome: .abstained(closestFiles: []))
+            return AskResponse(outcome: .abstained(closestFiles: [], closestFileIDs: []))
         }
 
         // Retrieval confidence as term coverage: if the question's significant terms
@@ -149,14 +154,20 @@ public struct AskEngine: Sendable {
         // abstain immediately instead of hallucinating on a single common word like "card".
         let requiredCoverage: Double = terms.count <= 3 ? 0.99 : 0.60
         if coverage < requiredCoverage {
-            return AskResponse(outcome: .abstained(closestFiles: chunks.prefix(3).map(\.fileName)))
+            return AskResponse(outcome: .abstained(
+                closestFiles: chunks.prefix(3).map(\.fileName),
+                closestFileIDs: chunks.prefix(3).map(\.fileID)
+            ))
         }
 
         let rawOutput: String
         do {
             rawOutput = try await answerer.answer(question: question, chunks: chunks)
         } catch {
-            return AskResponse(outcome: .abstained(closestFiles: chunks.prefix(3).map(\.fileName)))
+            return AskResponse(outcome: .abstained(
+                closestFiles: chunks.prefix(3).map(\.fileName),
+                closestFileIDs: chunks.prefix(3).map(\.fileID)
+            ))
         }
 
         let sentences = Self.splitSentences(rawOutput)
@@ -185,6 +196,7 @@ public struct AskEngine: Sendable {
             return AskResponse.Source(
                 index: oneBased,
                 chunkID: chunk.chunkID,
+                fileID: chunk.fileID,
                 fileName: chunk.fileName,
                 path: chunk.path,
                 pageNumber: chunk.pageNumber,
@@ -541,5 +553,46 @@ public struct AskEngine: Sendable {
             result.removeSubrange(range)
         }
         return result.trimmingCharacters(in: .whitespaces)
+    }
+}
+
+
+/// Builds the exact JSON object served by `/api/ask`. Keeping this in Engine lets tests
+/// verify the wire contract, including real file IDs for duplicate file names.
+public enum AskAPISerializer {
+    public static func object(from response: AskResponse, latencyMs: Double? = nil) -> [String: Any] {
+        var payload: [String: Any] = [:]
+        if let latencyMs {
+            payload["latencyMs"] = (latencyMs * 10).rounded() / 10
+        }
+        switch response.outcome {
+        case .answered(let answer):
+            payload["outcome"] = "answered"
+            payload["sentences"] = answer.sentences.map { ["text": $0.text, "citations": $0.citations] }
+            payload["sources"] = answer.sources.map { src -> [String: Any] in
+                var row: [String: Any] = [
+                    "index": src.index,
+                    "fileID": src.fileID,
+                    "fileName": src.fileName,
+                    "path": src.path,
+                    "passage": src.passage
+                ]
+                if let pageNumber = src.pageNumber { row["pageNumber"] = pageNumber }
+                if let lineStart = src.lineStart { row["lineStart"] = lineStart }
+                return row
+            }
+        case .abstained(let closestFiles, let closestFileIDs):
+            payload["outcome"] = "abstained"
+            payload["closestFiles"] = closestFiles
+            payload["closestFileItems"] = closestFiles.enumerated().map { index, name in
+                [
+                    "fileID": closestFileIDs.indices.contains(index) ? closestFileIDs[index] : "",
+                    "fileName": name
+                ]
+            }
+        case .unanswerable:
+            payload["outcome"] = "unanswerable"
+        }
+        return payload
     }
 }

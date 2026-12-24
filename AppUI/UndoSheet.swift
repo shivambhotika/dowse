@@ -124,7 +124,7 @@ public struct UndoSheetView: View {
                 Button(action: onUndo) {
                     Text("Undo \(DesignSystem.countString(undoableCount, singular: "file"))")
                 }
-                .buttonStyle(DesignSystem.PrimaryButtonStyle())
+                .buttonStyle(DesignSystem.OreButtonStyle())
                 .keyboardShortcut(.defaultAction)
                 .disabled(undoableCount == 0)
                 .accessibilityLabel(Text("Undo \(DesignSystem.countString(undoableCount, singular: "file"))"))

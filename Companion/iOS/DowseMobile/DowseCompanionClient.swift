@@ -43,6 +43,7 @@ enum CompanionClientError: LocalizedError {
     case serverError(Int)
     case invalidCode(String)
     case invalidAddress
+    case keychainSaveFailed(OSStatus)
 
     var errorDescription: String? {
         switch self {
@@ -52,6 +53,7 @@ enum CompanionClientError: LocalizedError {
         case .serverError(let code): return "Your Mac returned an error (\(code)). Try again."
         case .invalidCode(let msg): return msg
         case .invalidAddress: return "Use a valid local Wi-Fi or Tailscale address."
+        case .keychainSaveFailed: return "Couldn't save pairing on this iPhone. Try again."
         }
     }
 }
@@ -72,7 +74,7 @@ struct SearchResponse: Codable {
     let results: [SearchHit]
 }
 
-struct EssentialFile: Codable, Identifiable {
+struct EssentialFile: Codable, Identifiable, Equatable {
     var id: String { fileID }
     let fileID: String
     let fileName: String
@@ -293,7 +295,7 @@ final class DowseCompanionClient: ObservableObject {
                 let (data, response) = try await makeSession(fingerprint: qr.fingerprint).data(for: req)
                 try checkPairStatus(data: data, response: response)
                 let paired = try JSONDecoder().decode(PairResponse.self, from: data)
-                savePairing(token: paired.token, fingerprint: paired.fingerprint ?? qr.fingerprint, host: paired.host, activeURL: base, allAddresses: qr.addresses)
+                try savePairing(token: paired.token, fingerprint: paired.fingerprint ?? qr.fingerprint, host: paired.host, activeURL: base, allAddresses: qr.addresses)
                 return
             } catch {
                 lastError = error
@@ -362,7 +364,7 @@ final class DowseCompanionClient: ObservableObject {
         let (data, response) = try await makeSession(fingerprint: fpToPin).data(for: request)
         try checkPairStatus(data: data, response: response)
         let paired = try JSONDecoder().decode(PairResponse.self, from: data)
-        savePairing(token: paired.token, fingerprint: paired.fingerprint ?? fpToPin, host: paired.host, activeURL: base, allAddresses: [base])
+        try savePairing(token: paired.token, fingerprint: paired.fingerprint ?? fpToPin, host: paired.host, activeURL: base, allAddresses: [base])
     }
 
     private func checkPairStatus(data: Data, response: URLResponse) throws {
@@ -373,7 +375,18 @@ final class DowseCompanionClient: ObservableObject {
         throw CompanionClientError.invalidCode(message)
     }
 
-    private func savePairing(token: String, fingerprint: String, host: String, activeURL: String, allAddresses: [String]) {
+    private func savePairing(token: String, fingerprint: String, host: String, activeURL: String, allAddresses: [String]) throws {
+        let tokenStatus = KeychainStore.save(token, for: "bearer_token")
+        guard tokenStatus == errSecSuccess else {
+            throw CompanionClientError.keychainSaveFailed(tokenStatus)
+        }
+        if !fingerprint.isEmpty {
+            let fpStatus = KeychainStore.save(fingerprint, for: "tls_fingerprint")
+            guard fpStatus == errSecSuccess else {
+                KeychainStore.delete(for: "bearer_token")
+                throw CompanionClientError.keychainSaveFailed(fpStatus)
+            }
+        }
         self.token = token
         self.pinnedFingerprint = fingerprint
         self.macHostName = host
@@ -381,10 +394,6 @@ final class DowseCompanionClient: ObservableObject {
         self.savedAddresses = allAddresses
         self.isConnected = true
         self.isShowingCached = false
-        KeychainStore.save(token, for: "bearer_token")
-        if !fingerprint.isEmpty {
-            KeychainStore.save(fingerprint, for: "tls_fingerprint")
-        }
     }
 
     func disconnect() {
@@ -451,7 +460,17 @@ final class DowseCompanionClient: ObservableObject {
 
     func fetchEssentials() async throws -> [EssentialFile] {
         let data = try await performAuthed(path: "/api/essentials")
-        return try JSONDecoder().decode(EssentialsResponse.self, from: data).files
+        var seen = Set<String>()
+        return try JSONDecoder().decode(EssentialsResponse.self, from: data).files.filter { seen.insert($0.fileID).inserted }
+    }
+
+    /// Reads the file's real document category from the Mac, used when saving from a
+    /// preview whose source didn't carry a category.
+    func fetchFileCategory(fileID: String) async throws -> String {
+        struct Meta: Codable { let category: String }
+        let data = try await performAuthed(path: "/api/file/meta", queryItems: [URLQueryItem(name: "id", value: fileID)])
+        let meta = try JSONDecoder().decode(Meta.self, from: data)
+        return meta.category.isEmpty ? "other" : meta.category
     }
 
     struct RemoteCollection: Codable, Identifiable, Equatable {

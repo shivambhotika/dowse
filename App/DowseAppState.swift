@@ -53,6 +53,18 @@ public final class DowseAppState: ObservableObject {
     @Published private(set) var shelfCount = 0
     /// Pre-filled rule draft handed from Inbox "Review Rule" to RulesView.
     @Published var pendingRuleDraft: CompiledRule?
+    /// Dated fact preview requested from a reminder, an Inbox row, or a notification click.
+    /// Owned by app state so it works on any tab and even when the main window was closed.
+    @Published var previewedFact: DatedFact?
+
+    /// Dates found in files, shared by Home, Coming Up and the sidebar.
+    @Published private(set) var comingUp = DatedFactStore.GroupedFacts(overdue: [], next30Days: [], later: [])
+    @Published private(set) var comingUpLoaded = false
+    /// The date chosen on Home, so Coming Up opens on it.
+    @Published var focusedFactID: String?
+    /// Set by a page to send the main window somewhere else.
+    @Published var requestedSection: SidebarItem?
+    private var hasCheckedReclaimable = false
 
     // Folders
     @Published var storedFolders: [StoredWatchedFolder] = []
@@ -343,28 +355,7 @@ public final class DowseAppState: ObservableObject {
         // Natural date queries ("what expires soon", "bills due this month") answer directly from Coming Up dates.
         let dateFacts = DatedFactStore(database: database).facts(forNaturalQuery: query)
         if !dateFacts.isEmpty {
-            let mappedHits: [UnifiedSearch.Hit] = dateFacts.map { fact in
-                let ext = (fact.fileName as NSString).pathExtension.lowercased()
-                return UnifiedSearch.Hit(
-                    fileID: fact.fileID,
-                    chunkID: fact.id,
-                    fileName: fact.fileName,
-                    path: fact.path,
-                    ext: ext,
-                    byteSize: 0,
-                    modifiedAt: fact.fileMtime,
-                    snippet: fact.sentence,
-                    pageNumber: fact.pageNumber,
-                    lineStart: nil,
-                    mediaTimestampMs: nil,
-                    matchKind: "content",
-                    score: 1_000,
-                    isICloudOffloaded: false,
-                    category: "other",
-                    matchedConcepts: [],
-                    matchRanges: []
-                )
-            }
+            let mappedHits = dateFacts.map(UnifiedSearch.Hit.init(fact:))
             hitsByID = Dictionary(mappedHits.map { ($0.fileID, $0) }, uniquingKeysWith: { a, _ in a })
             results = mappedHits.map { hit in
                 FileSearchResult(
@@ -385,18 +376,7 @@ public final class DowseAppState: ObservableObject {
             }
             return
         }
-        var tokens: [FilterToken] = []
-        if let kind = parsed.kindFilter {
-            tokens.append(FilterToken(label: "Kind: \(kind.uppercased())", rawText: "kind:\(kind)"))
-        }
-        if let folder = parsed.folderFilter {
-            tokens.append(FilterToken(label: "In: \(folder)", rawText: "in:\(folder)"))
-        }
-        if parsed.modifiedAfter != nil {
-            let phrase = ["last week", "last month", "today", "yesterday"].first { query.lowercased().contains($0) } ?? "last week"
-            tokens.append(FilterToken(label: phrase.capitalized, rawText: phrase))
-        }
-        activeTokens = tokens
+        activeTokens = FilterToken.make(from: parsed, query: query)
         answerCard = nil
 
         choreCandidates = []
@@ -494,6 +474,36 @@ public final class DowseAppState: ObservableObject {
         }
     }
 
+    public func refreshComingUp() {
+        let database = database
+        Task.detached(priority: .utility) {
+            let grouped = DatedFactStore(database: database).upcomingGrouped()
+            await MainActor.run {
+                self.comingUp = grouped
+                self.comingUpLoaded = true
+            }
+        }
+    }
+
+    /// Everything with a date, soonest first.
+    var upcomingFacts: [DatedFact] { comingUp.overdue + comingUp.next30Days + comingUp.later }
+
+    /// Works out once per launch how much Clean Up could free, so Home can say so.
+    public func checkReclaimableOnce() {
+        guard !hasCheckedReclaimable, searchableCount > 0 else { return }
+        hasCheckedReclaimable = true
+        let database = database
+        Task.detached(priority: .background) {
+            guard let findings = try? CleanupAnalyzer(database: database).analyze().onDiskOnly() else { return }
+            let bytes = CleanupGroup.safeBytes(in: findings)
+            await MainActor.run { self.setReclaimable(bytes) }
+        }
+    }
+
+    func setReclaimable(_ bytes: Int64) {
+        reclaimableText = bytes > 0 ? ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) : ""
+    }
+
     public func refreshShelfCount() {
         let count = FileShelfStore(database: database).count
         self.shelfCount = count
@@ -528,6 +538,10 @@ public final class DowseAppState: ObservableObject {
         search()
     }
 
+    public func openFactPreview(_ fact: DatedFact) {
+        previewedFact = fact
+    }
+
     public func runAsk() {
         let question = String(query.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else { return }
@@ -544,7 +558,7 @@ public final class DowseAppState: ObservableObject {
                 (try? await unified.passages(for: question, limit: 8)) ?? []
             }
             guard !Task.isCancelled else { return }
-            self.askResponse = response ?? AskResponse(outcome: .abstained(closestFiles: []))
+            self.askResponse = response ?? AskResponse(outcome: .abstained(closestFiles: [], closestFileIDs: []))
             self.askIsLoading = false
         }
     }

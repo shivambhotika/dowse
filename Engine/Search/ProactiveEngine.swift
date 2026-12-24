@@ -151,7 +151,7 @@ public struct ProactiveEngine: Sendable {
         let rows: [RowData] = (try? database.queue.read { db in
             try Row.fetchAll(db, sql: """
                 SELECT f.id, f.file_name, f.current_path, d.category,
-                       m.entity_value AS printed_month, f.is_icloud_offloaded
+                       MAX(m.entity_value) AS printed_month, f.is_icloud_offloaded
                 FROM files f
                 JOIN file_entities d ON d.file_id = f.id AND d.entity_type = 'doc_type'
                 LEFT JOIN file_entities m ON m.file_id = f.id AND m.entity_type = 'month'
@@ -169,6 +169,7 @@ public struct ProactiveEngine: Sendable {
                   AND lower(f.current_path) NOT LIKE '%/dist/%'
                   AND NOT (lower(f.file_name) IN ('license', 'license.txt', 'license.md') OR lower(f.file_name) LIKE '%-license%')
                   AND lower(f.file_extension) NOT IN ('webp', 'svg', 'css', 'js', 'ts', 'py', 'swift', 'c', 'h')
+                GROUP BY f.id
                 ORDER BY f.modified_at DESC
                 LIMIT ?
                 """, arguments: [limit]).map { row in

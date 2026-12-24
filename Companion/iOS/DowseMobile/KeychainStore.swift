@@ -5,7 +5,8 @@ import Security
 enum KeychainStore {
     private static let service = "com.dowsemac.mobile.credentials"
 
-    static func save(_ value: String, for key: String) {
+    @discardableResult
+    static func save(_ value: String, for key: String) -> OSStatus {
         let data = Data(value.utf8)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -16,7 +17,7 @@ enum KeychainStore {
         var attrs = query
         attrs[kSecValueData as String] = data
         attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(attrs as CFDictionary, nil)
+        return SecItemAdd(attrs as CFDictionary, nil)
     }
 
     static func load(for key: String) -> String? {

@@ -87,6 +87,8 @@ struct MainTabView: View {
 
     var body: some View {
         TabView {
+            HomeTabView(client: client, vault: vault)
+                .tabItem { Label("Home", systemImage: "house") }
             SearchTabView(client: client, vault: vault)
                 .tabItem { Label("Search", systemImage: "magnifyingglass") }
             AskTabView(client: client, vault: vault)

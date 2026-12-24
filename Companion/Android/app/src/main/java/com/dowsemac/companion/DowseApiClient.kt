@@ -1,5 +1,6 @@
 package com.dowsemac.companion
 
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -23,7 +24,8 @@ data class SearchHit(
     val snippet: String,
     val pageNumber: Int?,
     val category: String,
-    val isICloudOffloaded: Boolean
+    val isICloudOffloaded: Boolean,
+    val modifiedAt: Double = 0.0
 ) {
     val categoryLabel: String?
         get() = when (category) {
@@ -57,13 +59,17 @@ data class AskAnswer(
     val latencyMs: Int = 0
 )
 
+data class RemoteCollection(val id: String, val name: String, val fileCount: Int)
+
 data class ComingUpItem(
     val id: String,
     val fileID: String,
     val fileName: String,
     val kindLabel: String,
     val displayDate: String,
-    val pageNumber: Int?
+    val pageNumber: Int?,
+    val isoDate: String = "",
+    val kind: String = ""
 )
 
 data class ParsedPairingLink(
@@ -74,29 +80,43 @@ data class ParsedPairingLink(
 )
 
 object PairingLinkParser {
-    /** Parses real `CompanionCore.PairingLink` URLs: `dowse://pair?s=...&fp=...&u=...&u=...&name=...` */
+    /** Parses real `CompanionCore.PairingLink` URLs: `dowse://pair?v=1&id=...&name=...&u=...&s=...&fp=...` */
     fun parse(rawUri: String): ParsedPairingLink? {
-        if (!rawUri.startsWith("dowse://")) return null
-        val query = rawUri.substringAfter('?', "")
+        if (!rawUri.startsWith("dowse://", ignoreCase = true)) return null
+        val withoutScheme = rawUri.substring("dowse://".length)
+        val authority = withoutScheme.substringBefore('?').substringBefore('/')
+        if (!authority.equals("pair", ignoreCase = true)) return null
+        val query = withoutScheme.substringAfter('?', "")
         if (query.isEmpty()) return null
         var secret = ""
         var fp = ""
+        var version = ""
         var name = "Mac"
         val addrs = mutableListOf<String>()
         for (pair in query.split('&')) {
             val k = pair.substringBefore('=')
-            val v = java.net.URLDecoder.decode(pair.substringAfter('=', ""), "UTF-8")
+            // Swift URLComponents leaves "+" literal in query values; URLDecoder would turn it
+            // into a space, so preserve literal plus signs before percent-decoding.
+            val rawValue = pair.substringAfter('=', "").replace("+", "%2B")
+            val v = java.net.URLDecoder.decode(rawValue, "UTF-8")
             when (k) {
+                "v" -> version = v
                 "s", "secret" -> if (v.isNotBlank()) secret = v
                 "fp" -> if (v.isNotBlank()) fp = v
                 "u", "addr" -> if (v.isNotBlank()) addrs.add(v)
                 "name" -> if (v.isNotBlank()) name = v
             }
         }
-        if (secret.isBlank() || fp.isBlank() || addrs.isEmpty()) return null
+        if (version != "1" || secret.isBlank() || fp.isBlank() || addrs.isEmpty()) return null
         return ParsedPairingLink(secret, fp, addrs, name)
     }
 }
+
+class DownloadConnection(
+    val status: Int,
+    val stream: java.io.InputStream?,
+    val disconnect: () -> Unit = {}
+)
 
 class CompanionException(message: String, val code: Int = 0) : Exception(message)
 
@@ -239,13 +259,55 @@ class DowseApiClient(
                         snippet = "",
                         pageNumber = null,
                         category = "other",
-                        isICloudOffloaded = false
+                        isICloudOffloaded = false,
+                        modifiedAt = obj.optDouble("modifiedAt", 0.0)
                     )
                 )
             }
         }
-        out
+        out.distinctBy { it.fileID }
     }
+
+    private suspend fun getJson(path: String): JSONObject = withContext(Dispatchers.IO) {
+        val conn = openPinned("${baseUrl()}$path")
+        conn.setRequestProperty("Authorization", "Bearer ${token.orEmpty()}")
+        val status = conn.responseCode
+        if (status == 401) throw CompanionException("Pair with your Mac again.", 401)
+        if (status !in 200..299) throw CompanionException("Your Mac returned an error.", status)
+        JSONObject(conn.inputStream.bufferedReader().readText())
+    }
+
+    private fun rows(json: JSONObject, name: String): List<JSONObject> {
+        val array = json.optJSONArray(name) ?: return emptyList()
+        return (0 until array.length()).map { array.getJSONObject(it) }
+    }
+
+    /** Papers the Mac thinks are important: IDs, bank papers, travel and recovery codes. */
+    suspend fun essentials(): List<SearchHit> = rows(getJson("/api/essentials"), "files").map { fileRow(it) }.distinctBy { it.fileID }
+
+    suspend fun collections(): List<RemoteCollection> = rows(getJson("/api/collections"), "collections").map {
+        RemoteCollection(it.optString("id"), it.optString("name"), it.optInt("fileCount"))
+    }
+
+    suspend fun collectionItems(id: String): List<SearchHit> =
+        rows(getJson("/api/collections/items?id=${URLEncoder.encode(id, "UTF-8")}"), "items")
+            .filter { it.optBoolean("isAvailable", true) }.map { fileRow(it) }.distinctBy { it.fileID }
+
+    /** Used to pick a card colour, so a failure only means "Other". */
+    suspend fun fileCategory(fileID: String): String =
+        try {
+            getJson("/api/file/meta?id=${URLEncoder.encode(fileID, "UTF-8")}").optString("category", "other")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            "other"
+        }
+
+    private fun fileRow(row: JSONObject) = SearchHit(
+        fileID = row.optString("fileID"), fileName = row.optString("fileName"), path = row.optString("path"),
+        ext = row.optString("ext"), snippet = "", pageNumber = null, category = row.optString("category", "other"),
+        isICloudOffloaded = row.optBoolean("isICloudOffloaded"), modifiedAt = row.optDouble("modifiedAt", 0.0)
+    )
 
     suspend fun comingUp(): List<ComingUpItem> = withContext(Dispatchers.IO) {
         runCatching {
@@ -255,7 +317,7 @@ class DowseApiClient(
             val json = JSONObject(conn.inputStream.bufferedReader().readText())
             val list = json.optJSONArray("comingUp") ?: return@withContext emptyList<ComingUpItem>()
             val out = mutableListOf<ComingUpItem>()
-            for (i in 0 until minOf(3, list.length())) {
+            for (i in 0 until minOf(4, list.length())) {
                 val row = list.getJSONObject(i)
                 val id = row.optString("id").ifBlank { "${row.optString("fileID")}-${row.optString("date")}" }
                 val kind = row.optString("kind", "Date")
@@ -266,7 +328,9 @@ class DowseApiClient(
                         fileName = row.optString("fileName"),
                         kindLabel = row.optString("kindLabel", kind),
                         displayDate = row.optString("displayDate", row.optString("date", "")),
-                        pageNumber = if (row.isNull("pageNumber")) null else row.optInt("pageNumber")
+                        pageNumber = if (row.isNull("pageNumber")) null else row.optInt("pageNumber"),
+                        isoDate = row.optString("date"),
+                        kind = kind
                     )
                 )
             }
@@ -327,7 +391,7 @@ class DowseApiClient(
                 )
             }
         }
-        Pair(hits, latency)
+        Pair(hits.distinctBy { it.fileID to it.pageNumber }, latency)
     }
 
     suspend fun ask(question: String): AskAnswer = withContext(Dispatchers.IO) {
@@ -385,29 +449,49 @@ class DowseApiClient(
     /** Downloads a file using the `Authorization` header into `destDir` (for FileProvider viewing).
      * Cancelling the coroutine aborts the stream, closes the connection, and deletes the partial file. */
     suspend fun downloadFile(fileID: String, fileName: String, destDir: File): File = withContext(Dispatchers.IO) {
-        val conn = openPinned("${baseUrl()}/api/file?id=${URLEncoder.encode(fileID, "UTF-8")}")
-        conn.setRequestProperty("Authorization", "Bearer ${token.orEmpty()}")
+        downloadToFile(fileName, destDir) {
+            val conn = openPinned("${baseUrl()}/api/file?id=${URLEncoder.encode(fileID, "UTF-8")}")
+            conn.setRequestProperty("Authorization", "Bearer ${token.orEmpty()}")
+            try {
+                val status = conn.responseCode
+                val stream = if (status in 200..299) conn.inputStream else null
+                DownloadConnection(status, stream) { runCatching { conn.disconnect() } }
+            } catch (e: Throwable) {
+                runCatching { conn.disconnect() }
+                throw e
+            }
+        }
+    }
+
+    /** Shared download loop with an injectable connection, so cancellation is testable. */
+    internal suspend fun downloadToFile(
+        fileName: String,
+        destDir: File,
+        open: () -> DownloadConnection
+    ): File = withContext(Dispatchers.IO) {
         val safe = fileName.replace(Regex("[/\\\\:]"), "_").ifBlank { "file" }
         val out = File(destDir, safe)
+        var disconnect: (() -> Unit)? = null
         try {
-            val status = conn.responseCode
-            if (status == 401) throw CompanionException("Pair with your Mac again.", 401)
-            if (status == 202) throw CompanionException("This file is still downloading from iCloud on your Mac.", 202)
-            if (status >= 400) throw CompanionException("This file isn't available right now.", status)
+            val response = open()
+            disconnect = response.disconnect
+            if (response.status == 401) throw CompanionException("Pair with your Mac again.", 401)
+            if (response.status == 202) throw CompanionException("This file is still downloading from iCloud on your Mac.", 202)
+            if (response.status >= 400) throw CompanionException("This file isn't available right now.", response.status)
+            if (response.status !in 200..299) throw CompanionException("This file isn't available right now.", response.status)
             if (!destDir.exists()) destDir.mkdirs()
+            val stream = response.stream ?: throw CompanionException("This file isn't available right now.", response.status)
             val buf = ByteArray(16 * 1024)
-            conn.inputStream.use { input ->
+            stream.use { input ->
                 out.outputStream().use { output ->
                     while (true) {
-                        kotlinx.coroutines.currentCoroutineContext().let { ctx ->
-                            if (!ctx[kotlinx.coroutines.Job]!!.isActive) {
-                                throw kotlinx.coroutines.CancellationException("Download cancelled")
-                            }
-                        }
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         val n = input.read(buf)
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         if (n <= 0) break
                         output.write(buf, 0, n)
                     }
+                    output.flush()
                 }
             }
             out
@@ -415,12 +499,23 @@ class DowseApiClient(
             runCatching { if (out.exists()) out.delete() }
             throw e
         } finally {
-            runCatching { conn.disconnect() }
+            runCatching { disconnect?.invoke() }
         }
+    }
+
+    /** Clears every saved pairing field and download cache used by this client. */
+    fun clearSavedPairing(cacheDir: File) {
+        token = null
+        pinnedFingerprint = null
+        serverUrl = ""
+        runCatching { DowseApiClient.sharedFilesDir(cacheDir).deleteRecursively() }
     }
 
     companion object {
         const val UNREACHABLE_MESSAGE = "Can't reach your Mac. Make sure both devices are on the same Wi-Fi."
+
+        /** Must match `res/xml/file_paths.xml`'s `cache-path path="shared_files/"`. */
+        fun sharedFilesDir(cacheDir: File): File = File(cacheDir, "shared_files")
 
         fun friendlyError(e: Exception): String = when (e) {
             is CompanionException -> e.message ?: UNREACHABLE_MESSAGE

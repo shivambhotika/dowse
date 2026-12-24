@@ -20,23 +20,13 @@ struct HistoryView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("History")
-                        .font(DesignSystem.windowTitleFont)
-                    Text("Everything Dowse changed, and how to reverse it.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
+            DesignSystem.PageHeader("History", subtitle: "Everything Dowse changed, and how to reverse it.") {
                 Picker("History type", selection: $showingAgents) {
                     Text("File Actions").tag(false)
                     Text("Agent Calls").tag(true)
                 }
                 .labelsHidden().pickerStyle(.segmented).frame(width: 230)
             }
-            .padding(.horizontal, 20)
-            .frame(height: 52)
 
             if showingAgents {
                 if agentCalls.isEmpty {
@@ -53,7 +43,7 @@ struct HistoryView: View {
                             Text(Date(timeIntervalSince1970: call.timestamp), format: .dateTime.month().day().hour().minute())
                                 .font(DesignSystem.monoFont).foregroundStyle(.secondary)
                         }
-                    }.listStyle(.inset)
+                    }.listStyle(.inset).scrollContentBackground(.hidden)
                 }
             } else if batches.isEmpty {
                 Spacer()
@@ -95,7 +85,7 @@ struct HistoryView: View {
                         }
                     }
                 }
-                .listStyle(.inset)
+                .listStyle(.inset).scrollContentBackground(.hidden)
             }
         }
         .background(DesignSystem.canvas)

@@ -201,4 +201,101 @@ struct StepAReviewTests {
         let second = scheduler.sync(enabled: true, showDocumentNames: true, sender: sender, now: now, calendar: cal)
         #expect(second.isEmpty)
     }
+
+
+    // MARK: - Round 2: reminders fire once even without a click
+
+    @Test("Reminder planned for a future day becomes sent when that day passes without a click")
+    func reminderFiresExactlyOnceAcrossDaysWithoutClick() throws {
+        let (root, db) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let cal = Calendar(identifier: .gregorian)
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 20, hour: 12))!
+        let ts = now.timeIntervalSince1970
+        try db.write { d in
+            try d.execute(sql: """
+                INSERT INTO files (id, file_inode, volume_uuid, current_path, file_name, file_extension, byte_size, created_at, modified_at, is_deleted)
+                VALUES ('bill-once', 1, 'V', '/tmp/bill.pdf', 'Bill.pdf', 'pdf', 100, ?, ?, 0)
+                """, arguments: [ts, ts])
+            try d.execute(sql: """
+                INSERT INTO dated_facts (id, file_id, fact_kind, fact_date, page_number, sentence, file_mtime, created_at)
+                VALUES ('df-once', 'bill-once', 'payment_due', '2026-12-23', 1, 'Due 23 Dec 2026', ?, ?)
+                """, arguments: [ts, ts])
+        }
+
+        let store = DatedFactStore(database: db)
+        let sender = FakeNotificationSender()
+        let scheduler = DatedFactNotificationScheduler(store: store, database: db)
+
+        // First sync plans tomorrow morning's reminder and persists its fire date.
+        let first = scheduler.sync(enabled: true, showDocumentNames: true, sender: sender, now: now, calendar: cal)
+        #expect(first.count == 1)
+        #expect(cal.component(.day, from: first[0].fireDate) == 21)
+        #expect(try db.setting(forKey: DatedFactNotificationScheduler.plannedFireDatesKey) != nil)
+
+        // Advance one day at a time without clicking the notification. Exactly one reminder
+        // is ever planned; after its fire time passes the identifier is treated as sent.
+        var totalReminders = first.count
+        for day in 1...4 {
+            let later = cal.date(byAdding: .day, value: day, to: now)!
+            let planned = scheduler.sync(enabled: true, showDocumentNames: true, sender: sender, now: later, calendar: cal)
+            totalReminders += planned.count
+        }
+        #expect(totalReminders == 1)
+
+        let sentRaw = try #require(try db.setting(forKey: DatedFactNotificationScheduler.sentIDsKey))
+        #expect(sentRaw.contains(first[0].identifier))
+        let plannedRaw = try #require(try db.setting(forKey: DatedFactNotificationScheduler.plannedFireDatesKey))
+        #expect(!plannedRaw.contains(first[0].identifier))
+    }
+
+    @Test("Snoozing or moving a due date allows a fresh reminder")
+    func snoozeAndMovedDateAllowNewReminder() throws {
+        let (root, db) = try makeTempDB()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let cal = Calendar(identifier: .gregorian)
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 20, hour: 12))!
+        let ts = now.timeIntervalSince1970
+        try db.write { d in
+            try d.execute(sql: """
+                INSERT INTO files (id, file_inode, volume_uuid, current_path, file_name, file_extension, byte_size, created_at, modified_at, is_deleted)
+                VALUES ('lease-move', 1, 'V', '/tmp/lease.pdf', 'Lease.pdf', 'pdf', 100, ?, ?, 0)
+                """, arguments: [ts, ts])
+            try d.execute(sql: """
+                INSERT INTO dated_facts (id, file_id, fact_kind, fact_date, page_number, sentence, file_mtime, created_at)
+                VALUES ('df-move', 'lease-move', 'renews', '2027-01-10', 4, 'Renews 10 Jan 2027', ?, ?)
+                """, arguments: [ts, ts])
+        }
+
+        let store = DatedFactStore(database: db)
+        let sender = FakeNotificationSender()
+        let scheduler = DatedFactNotificationScheduler(store: store, database: db)
+
+        let first = scheduler.sync(enabled: true, showDocumentNames: true, sender: sender, now: now, calendar: cal)
+        #expect(first.count == 1)
+        let id = first[0].identifier
+
+        // Simulate the reminder having been sent / planned before the snooze.
+        scheduler.markSent(identifier: id)
+        #expect(scheduler.sync(enabled: true, showDocumentNames: true, sender: sender, now: now, calendar: cal).isEmpty)
+
+        // Snoozing clears the sent/planned record, so once the snooze ends it can remind again.
+        store.snooze(fileID: "lease-move", kind: .renews, isoDate: "2027-01-10", until: cal.date(byAdding: .day, value: 1, to: now)!, now: now)
+        let afterSnoozeEnds = cal.date(byAdding: .day, value: 2, to: now)!
+        let afterSnooze = scheduler.sync(enabled: true, showDocumentNames: true, sender: sender, now: afterSnoozeEnds, calendar: cal)
+        #expect(afterSnooze.count == 1)
+
+        // Moving the due date changes the identifier, so a new reminder is scheduled even if
+        // the old identifier was sent.
+        scheduler.markSent(identifier: afterSnooze[0].identifier)
+        try db.write { d in
+            try d.execute(sql: "UPDATE dated_facts SET fact_date = '2027-01-20' WHERE id = 'df-move'")
+        }
+        let moved = scheduler.sync(enabled: true, showDocumentNames: true, sender: sender, now: cal.date(byAdding: .day, value: 3, to: now)!, calendar: cal)
+        #expect(moved.count == 1)
+        #expect(moved[0].identifier != id)
+        #expect(moved[0].identifier == DatedFactNotificationScheduler.identifier(fileID: "lease-move", kind: .renews, isoDate: "2027-01-20"))
+    }
 }

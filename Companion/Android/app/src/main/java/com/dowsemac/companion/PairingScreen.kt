@@ -1,5 +1,9 @@
 package com.dowsemac.companion
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -9,11 +13,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -21,17 +27,67 @@ import kotlinx.coroutines.launch
 fun PairingScreen(
     client: DowseApiClient,
     vm: DowseViewModel,
-    onPaired: (host: String, token: String, fingerprint: String) -> Unit
+    onPaired: (host: String, token: String, fingerprint: String) -> Unit,
+    onPairingLink: (ParsedPairingLink) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var address by remember { mutableStateOf(vm.pairingAddress) }
     var code by remember { mutableStateOf(vm.pairingCode) }
     var fetchedFingerprint by remember { mutableStateOf(vm.pairingFingerprint) }
     var isWorking by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
+    var showScanner by remember { mutableStateOf(false) }
+    var scannerMessage by remember { mutableStateOf<String?>(null) }
+    var cameraMessage by remember { mutableStateOf<String?>(null) }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            cameraMessage = null
+            showScanner = true
+        } else {
+            showScanner = false
+            cameraMessage = "Camera access is off. You can still enter the code instead."
+        }
+    }
+
+    fun openScanner() {
+        cameraMessage = null
+        errorText = null
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            showScanner = true
+        } else {
+            // Ask for camera permission only when the user taps Scan QR Code.
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
 
     Scaffold { padding ->
-        if (!vm.pairingShowManual) {
+        if (showScanner) {
+            QrScannerScreen(
+                onScanned = { raw ->
+                    val parsed = PairingLinkParser.parse(raw)
+                    if (parsed != null) {
+                        showScanner = false
+                        scannerMessage = null
+                        onPairingLink(parsed)
+                    } else {
+                        scannerMessage = "That QR code isn't a Dowse pairing code."
+                    }
+                },
+                onClose = {
+                    showScanner = false
+                    scannerMessage = null
+                },
+                onCameraError = { msg ->
+                    showScanner = false
+                    cameraMessage = msg
+                },
+                hint = scannerMessage
+            )
+        } else if (!vm.pairingShowManual) {
             Column(
                 modifier = Modifier
                     .padding(padding)
@@ -78,18 +134,27 @@ fun PairingScreen(
                 }
                 Spacer(Modifier.weight(1f))
                 Button(
-                    onClick = { vm.pairingShowManual = true },
+                    onClick = { openScanner() },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
+                ) {
+                    Text("Scan QR Code", fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { vm.pairingShowManual = true; cameraMessage = null },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
                 ) {
                     Text("Enter Code Instead", fontWeight = FontWeight.SemiBold)
                 }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Camera QR scanning is not included in this build.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
+                if (cameraMessage != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        cameraMessage!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center
+                    )
+                }
             }
         } else {
             Column(

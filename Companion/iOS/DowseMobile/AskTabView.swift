@@ -7,8 +7,7 @@ struct AskTabView: View {
     @State private var isAsking = false
     @State private var errorText: String?
     @State private var history: [SessionTurn] = []
-    @State private var previewState: SearchTabView.OpeningFileState?
-    @State private var downloadTask: Task<Void, Never>?
+    @StateObject private var opener = FileOpener()
 
     struct SessionTurn: Identifiable {
         let id = UUID()
@@ -111,21 +110,7 @@ struct AskTabView: View {
                     }
                 }
             }
-            .sheet(item: $previewState, onDismiss: { downloadTask?.cancel() }) { state in
-                FilePreviewSheet(
-                    state: state,
-                    onCancel: {
-                        downloadTask?.cancel()
-                        previewState = nil
-                    },
-                    onRetry: {
-                        openItem(fileID: state.fileID, fileName: state.fileName, pageNumber: state.pageNumber)
-                    },
-                    onSaveToVault: { url in
-                        try? vault.saveLocalFile(url, fileID: state.fileID, fileName: state.fileName)
-                    }
-                )
-            }
+            .fileOpener(opener, client: client, vault: vault)
         }
         .tint(MobileTheme.oreText)
     }
@@ -212,10 +197,7 @@ struct AskTabView: View {
                         .onTapGesture {
                             let targetID = (src.fileID?.isEmpty == false) ? src.fileID! : ""
                             guard !targetID.isEmpty else {
-                                previewState = SearchTabView.OpeningFileState(
-                                    fileID: src.path, fileName: src.fileName, pageNumber: src.pageNumber,
-                                    localURL: nil, error: "This source is missing a file ID. Please update Dowse on your Mac.", isLoading: false
-                                )
+                                opener.show(error: "This source is missing a file ID. Please update Dowse on your Mac.", fileName: src.fileName)
                                 return
                             }
                             openItem(fileID: targetID, fileName: src.fileName, pageNumber: src.pageNumber)
@@ -240,22 +222,7 @@ struct AskTabView: View {
     }
 
     private func openItem(fileID: String, fileName: String, pageNumber: Int?) {
-        downloadTask?.cancel()
-        previewState = SearchTabView.OpeningFileState(
-            fileID: fileID, fileName: fileName, pageNumber: pageNumber, localURL: nil, error: nil, isLoading: true
-        )
-        downloadTask = Task {
-            do {
-                let url = try await client.downloadFile(fileID: fileID, fileName: fileName)
-                guard !Task.isCancelled else { return }
-                previewState?.localURL = url
-                previewState?.isLoading = false
-            } catch {
-                guard !Task.isCancelled else { return }
-                previewState?.error = error.localizedDescription
-                previewState?.isLoading = false
-            }
-        }
+        opener.open(fileID: fileID, fileName: fileName, pageNumber: pageNumber, client: client)
     }
 
     private func submit() {

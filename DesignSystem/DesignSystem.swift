@@ -31,7 +31,27 @@ public enum DesignSystem {
     /// Solid panel fallback for Reduce Transparency: dark ≈ rgb(24,24,27), light white.
     public static let panelSolid = Color(light: .white, dark: Color(red: 24 / 255.0, green: 24 / 255.0, blue: 27 / 255.0))
 
+    /// Raised surface on the canvas: chips, thumbnails, quiet buttons.
+    public static let raised = Color(light: .white, dark: Color(red: 0x1B / 255.0, green: 0x1B / 255.0, blue: 0x1F / 255.0))
+
+    /// Colours of the dowsing line in the app icon. Only the Home timeline uses the gradient.
+    public static let lineGradient = LinearGradient(
+        colors: [
+            Color(red: 0xE8 / 255.0, green: 0x89 / 255.0, blue: 0x2A / 255.0),
+            Color(red: 0xF5 / 255.0, green: 0xB8 / 255.0, blue: 0x4A / 255.0),
+            Color(light: Color(red: 0xE5 / 255.0, green: 0xB8 / 255.0, blue: 0x4B / 255.0),
+                  dark: Color(red: 0xFF / 255.0, green: 0xE2 / 255.0, blue: 0xA6 / 255.0))
+        ],
+        startPoint: .leading, endPoint: .trailing
+    )
+
     // MARK: - Type tokens
+
+    public static let pageTitleFont = Font.system(size: 24, weight: .bold)
+    /// The one large figure on a page: days left, space to free.
+    public static let heroFont = Font.system(size: 34, weight: .bold)
+    public static let groupTitleFont = Font.system(size: 13, weight: .semibold)
+    public static let detailFont = Font.system(size: 12)
 
     public static let bodyFont = Font.system(size: 13)
     public static let queryFont = Font.system(size: 20)
@@ -79,6 +99,49 @@ public enum DesignSystem {
                 .foregroundStyle(DesignSystem.onOreFill)
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .opacity(configuration.isPressed ? 0.8 : 1)
+        }
+    }
+
+    /// Quiet secondary button that sits on rows and beside the primary button.
+    public struct QuietButtonStyle: ButtonStyle {
+        @Environment(\.isEnabled) private var isEnabled
+        public init() {}
+        public func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .font(.system(size: 12.5, weight: .medium))
+                .padding(.horizontal, 12)
+                .frame(minHeight: 26)
+                .background(Color.primary.opacity(configuration.isPressed ? 0.14 : 0.08))
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .contentShape(Rectangle())
+                .opacity(isEnabled ? 1 : 0.45)
+        }
+    }
+
+    /// Page title, one line of help, and the page's own controls on the right.
+    public struct PageHeader<Trailing: View>: View {
+        let title: String
+        let subtitle: String?
+        let trailing: Trailing
+        public init(_ title: String, subtitle: String? = nil, @ViewBuilder trailing: () -> Trailing = { EmptyView() }) {
+            self.title = title
+            self.subtitle = subtitle
+            self.trailing = trailing()
+        }
+        public var body: some View {
+            HStack(alignment: .top, spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(DesignSystem.pageTitleFont).accessibilityAddTraits(.isHeader)
+                    if let subtitle {
+                        Text(subtitle).font(DesignSystem.bodyFont).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 12)
+                HStack(spacing: 8) { trailing }
+            }
+            .padding(.horizontal, 28)
+            .padding(.top, 20)
+            .padding(.bottom, 16)
         }
     }
 
