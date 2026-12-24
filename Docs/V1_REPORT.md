@@ -121,3 +121,18 @@
 | 4 | iOS `DowseShare` extension + App Group + background `URLSession` | Not done | Pending dedicated extension target work | — | — |
 | 5 | Android `ShareActivity` + WorkManager + bottom sheet | Not done | Pending Android share target work | — | — |
 | 6 | Share sheet UI & "Sent to your Mac" / "From your phone" UI | Not done | Pending Parts 7–9 UI passes | — | — |
+
+## Part 6: Better Names for Messy Files
+
+### Not finished or not checked
+- **UI wiring (Downloads "Better name" inline action, file menu "Better Name…", Library batch sheet with gold evidence sentence):** Pending UI pass in Part 7.
+- **Visual check against `mac-rename`:** Not checked yet (Part 11).
+
+### Checklist
+| # | Item | Status | What was done / pressed | What happened | Test / Evidence |
+|---|---|---|---|---|---|
+| 1 | Detect messy names (`scan_0043`, `IMG_2231`, `Document (3)`, `Untitled`, `download`, `final-final-2`, long random IDs) & leave good names alone | Done | Implemented `SmartRenameSuggester.isMessyFileName` | All 10 messy files suggested, all 5 clean names skipped | `Part6SmartRenameTests.thirtyDocumentSuite` |
+| 2 | Grounded suggestion (every non-numeric word present in text, natural word order, evidence sentence) | Done | Implemented `SmartRenameSuggester.suggest` sorted by reading position; verifies all non-numeric words exist in source text | `"Rent receipt November 2026.pdf"` produced cleanly; prompt injection ignored | `Part6SmartRenameTests` (0.004s) |
+| 3 | Scrub ID/account/card/phone numbers, skip passwords & recovery codes | Done | Added `sensitiveTerms` guard and `stripLongNumbers` (`\b\d{5,}\b`) | 5/5 sensitive files returned `nil`; long digits scrubbed | `Part6SmartRenameTests.thirtyDocumentSuite` |
+| 4 | Preserve extension, sanitize forbidden chars, ≤80 chars, append ` 2` on collisions, skip rejected names | Done | Implemented in `SmartRenameSuggester.suggest` | Collision produces ` 2`; rejected name returns `nil` | `Part6SmartRenameTests.collisionsAndRejection` |
+| 5 | UI sheet wired to `DoChoreEditor` / `ChoreExecutor` / `undoBatchID` | Not done | Pending Part 7 Mac UI pass | — | — |
