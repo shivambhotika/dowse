@@ -333,10 +333,14 @@ public struct EntityIndexer: Sendable {
         }
     }
 
-    /// Backfills `file_entities` for any indexed file that does not yet have entries.
-    /// Fast metadata-only pass: safe for 20k+ files and zero bytes downloaded for iCloud files.
+    /// Bump whenever `SemanticConcepts.extractEntities` rules change so previously read
+    /// files are refreshed incrementally on next launch.
+    public static let rulesVersion: Int = 1
+
+    /// Backfills `file_entities` for any indexed file that is new, changed, or read by an older rule version.
+    /// Processes in batches of at most `batchSize` (<= 100) so searches can run between batches.
     @discardableResult
-    public func backfillMissing(limit: Int = 5_000) -> Int {
+    public func backfillMissing(limit: Int = 5_000, batchSize: Int = 100) -> Int {
         struct PendingRow: Sendable {
             let id: String
             let fileName: String
@@ -344,45 +348,59 @@ public struct EntityIndexer: Sendable {
             let ext: String
             let modifiedAt: Double
         }
-        let rows: [PendingRow] = (try? database.queue.read { db in
-            try Row.fetchAll(db, sql: """
-                SELECT f.id, f.file_name, f.current_path, COALESCE(f.file_extension, '') AS ext, f.modified_at
-                FROM files f
-                WHERE f.is_deleted = 0
-                  AND NOT EXISTS (SELECT 1 FROM file_entities e WHERE e.file_id = f.id)
-                ORDER BY f.modified_at DESC
-                LIMIT ?
-                """, arguments: [limit]).map { row in
-                PendingRow(
-                    id: row["id"],
-                    fileName: row["file_name"],
-                    path: row["current_path"],
-                    ext: (row["ext"] as String).lowercased(),
-                    modifiedAt: row["modified_at"]
-                )
-            }
-        }) ?? []
-        guard !rows.isEmpty else { return 0 }
+        let step = max(1, min(batchSize, 100))
+        var total = 0
+        while total < limit {
+            let remaining = min(step, limit - total)
+            let rows: [PendingRow] = (try? database.queue.read { db in
+                try Row.fetchAll(db, sql: """
+                    SELECT f.id, f.file_name, f.current_path, COALESCE(f.file_extension, '') AS ext, f.modified_at
+                    FROM files f
+                    WHERE f.is_deleted = 0
+                      AND (
+                        f.entity_rules_version < ?
+                        OR f.entity_source_mtime != f.modified_at
+                        OR NOT EXISTS (SELECT 1 FROM file_entities e WHERE e.file_id = f.id)
+                      )
+                    ORDER BY f.modified_at DESC
+                    LIMIT ?
+                    """, arguments: [Self.rulesVersion, remaining]).map { row in
+                    PendingRow(
+                        id: row["id"],
+                        fileName: row["file_name"],
+                        path: row["current_path"],
+                        ext: (row["ext"] as String).lowercased(),
+                        modifiedAt: row["modified_at"]
+                    )
+                }
+            }) ?? []
+            guard !rows.isEmpty else { break }
 
-        let now = Date().timeIntervalSince1970
-        try? database.write { db in
-            for row in rows {
-                let extracted = SemanticConcepts.extractEntities(
-                    fileName: row.fileName,
-                    path: row.path,
-                    ext: row.ext,
-                    modifiedAt: row.modifiedAt
-                )
-                try db.execute(sql: "DELETE FROM file_entities WHERE file_id = ? AND entity_type = 'doc_type'", arguments: [row.id])
-                for entity in extracted.entities {
+            let now = Date().timeIntervalSince1970
+            try? database.write { db in
+                for row in rows {
+                    let extracted = SemanticConcepts.extractEntities(
+                        fileName: row.fileName,
+                        path: row.path,
+                        ext: row.ext,
+                        modifiedAt: row.modifiedAt
+                    )
+                    try db.execute(sql: "DELETE FROM file_entities WHERE file_id = ? AND entity_type = 'doc_type'", arguments: [row.id])
+                    for entity in extracted.entities {
+                        try db.execute(sql: """
+                            INSERT OR REPLACE INTO file_entities (file_id, category, entity_type, entity_value, created_at)
+                            VALUES (?, ?, ?, ?, ?)
+                            """, arguments: [row.id, extracted.category.rawValue, entity.type, entity.value, now])
+                    }
                     try db.execute(sql: """
-                        INSERT OR REPLACE INTO file_entities (file_id, category, entity_type, entity_value, created_at)
-                        VALUES (?, ?, ?, ?, ?)
-                        """, arguments: [row.id, extracted.category.rawValue, entity.type, entity.value, now])
+                        UPDATE files SET entity_rules_version = ?, entity_source_mtime = ? WHERE id = ?
+                        """, arguments: [Self.rulesVersion, row.modifiedAt, row.id])
                 }
             }
+            total += rows.count
+            if rows.count < remaining { break }
         }
-        return rows.count
+        return total
     }
 
     /// Queries `file_entities` for candidate files matching any of the supplied concept/entity values.
@@ -445,10 +463,10 @@ public struct EntityIndexer: Sendable {
         }) ?? [:]
     }
 
-    /// Enriches `file_entities` using extracted OCR/PDF text chunks so camera photos
-    /// like `IMG_4821.JPG` or `scan_0042.pdf` become searchable by concept, vendor, GSTIN, IFSC, and date.
+    /// Enriches `file_entities` using extracted OCR/PDF text chunks in batches of at most 100.
+    /// Only reads files that are new, changed, or were read by an older rule version.
     @discardableResult
-    public func backfillFromChunks(limit: Int = 4_000) -> Int {
+    public func backfillFromChunks(limit: Int = 4_000, batchSize: Int = 100) -> Int {
         struct ChunkMetaRow: Sendable {
             let id: String
             let fileName: String
@@ -457,74 +475,190 @@ public struct EntityIndexer: Sendable {
             let modifiedAt: Double
             let text: String
         }
-        let rows: [ChunkMetaRow] = (try? database.queue.read { db in
-            try Row.fetchAll(db, sql: """
-                SELECT f.id, f.file_name, f.current_path, COALESCE(f.file_extension, '') AS ext,
-                       f.modified_at, c.text_content
-                FROM files f
-                JOIN chunks c ON c.file_id = f.id AND c.chunk_index = 0
-                WHERE f.is_deleted = 0
-                ORDER BY f.modified_at DESC
-                LIMIT ?
-                """, arguments: [limit]).map { row in
-                ChunkMetaRow(
-                    id: row["id"],
-                    fileName: row["file_name"],
-                    path: row["current_path"],
-                    ext: (row["ext"] as String).lowercased(),
-                    modifiedAt: row["modified_at"],
-                    text: row["text_content"]
-                )
-            }
-        }) ?? []
-        guard !rows.isEmpty else { return 0 }
+        let step = max(1, min(batchSize, 100))
+        var total = 0
+        while total < limit {
+            let remaining = min(step, limit - total)
+            let rows: [ChunkMetaRow] = (try? database.queue.read { db in
+                try Row.fetchAll(db, sql: """
+                    SELECT f.id, f.file_name, f.current_path, COALESCE(f.file_extension, '') AS ext,
+                           f.modified_at, c.text_content
+                    FROM files f
+                    JOIN chunks c ON c.file_id = f.id AND c.chunk_index = 0
+                    WHERE f.is_deleted = 0
+                      AND (f.entity_rules_version < ? OR f.entity_source_mtime != f.modified_at)
+                    ORDER BY f.modified_at DESC
+                    LIMIT ?
+                    """, arguments: [Self.rulesVersion, remaining]).map { row in
+                    ChunkMetaRow(
+                        id: row["id"],
+                        fileName: row["file_name"],
+                        path: row["current_path"],
+                        ext: (row["ext"] as String).lowercased(),
+                        modifiedAt: row["modified_at"],
+                        text: row["text_content"]
+                    )
+                }
+            }) ?? []
+            guard !rows.isEmpty else { break }
 
-        let now = Date().timeIntervalSince1970
-        try? database.write { db in
-            for row in rows {
-                let extracted = SemanticConcepts.extractEntities(
-                    fileName: row.fileName,
-                    path: row.path,
-                    ext: row.ext,
-                    textSnippet: String(row.text.prefix(1200)),
-                    modifiedAt: row.modifiedAt
-                )
-                try db.execute(sql: "DELETE FROM file_entities WHERE file_id = ? AND entity_type = 'doc_type'", arguments: [row.id])
-                for entity in extracted.entities {
+            let now = Date().timeIntervalSince1970
+            try? database.write { db in
+                for row in rows {
+                    let extracted = SemanticConcepts.extractEntities(
+                        fileName: row.fileName,
+                        path: row.path,
+                        ext: row.ext,
+                        textSnippet: String(row.text.prefix(1200)),
+                        modifiedAt: row.modifiedAt
+                    )
+                    try db.execute(sql: "DELETE FROM file_entities WHERE file_id = ? AND entity_type = 'doc_type'", arguments: [row.id])
+                    for entity in extracted.entities {
+                        try db.execute(sql: """
+                            INSERT OR REPLACE INTO file_entities (file_id, category, entity_type, entity_value, created_at)
+                            VALUES (?, ?, ?, ?, ?)
+                            """, arguments: [row.id, extracted.category.rawValue, entity.type, entity.value, now])
+                    }
                     try db.execute(sql: """
-                        INSERT OR REPLACE INTO file_entities (file_id, category, entity_type, entity_value, created_at)
-                        VALUES (?, ?, ?, ?, ?)
-                        """, arguments: [row.id, extracted.category.rawValue, entity.type, entity.value, now])
+                        UPDATE files SET entity_rules_version = ?, entity_source_mtime = ? WHERE id = ?
+                        """, arguments: [Self.rulesVersion, row.modifiedAt, row.id])
                 }
             }
+            total += rows.count
+            if rows.count < remaining { break }
         }
-        return rows.count
+        return total
     }
 
-    /// Updates cached `files.is_icloud_offloaded` column in background so searches never
-    /// issue synchronous per-hit filesystem/ubiquity `stat` calls.
+    /// Runs chunk-based entity backfill asynchronously in small batches, yielding between batches
+    /// so waiting searches can interleave immediately.
     @discardableResult
-    public func refreshICloudCache(limit: Int = 25_000) -> Int {
-        let rows: [(id: String, path: String)] = (try? database.queue.read { db in
-            try Row.fetchAll(db, sql: """
-                SELECT id, current_path FROM files WHERE is_deleted = 0 LIMIT ?
-                """, arguments: [limit]).map { row in
-                (row["id"], row["current_path"])
-            }
-        }) ?? []
-        guard !rows.isEmpty else { return 0 }
+    public func backfillFromChunksAsync(limit: Int = 4_000, batchSize: Int = 100) async -> Int {
+        let step = max(1, min(batchSize, 100))
+        var total = 0
+        while total < limit {
+            if Task.isCancelled { break }
+            let count = backfillFromChunks(limit: min(step, limit - total), batchSize: step)
+            total += count
+            if count < step { break }
+            await Task.yield()
+        }
+        return total
+    }
 
-        var updates: [(String, Int)] = []
-        updates.reserveCapacity(rows.count)
-        for row in rows {
-            let flag = UnifiedSearch.isICloudOffloaded(path: row.path) ? 1 : 0
-            updates.append((row.id, flag))
+    /// Runs all startup backfills under a short cross-process lease so the Mac app and
+    /// `dowse-server` never duplicate startup writes. Yields between batches of 100 and
+    /// checkpoints WAL after large updates.
+    public func runStartupBackfills(owner: String, maxFiles: Int = 25_000, chunkLimit: Int = 4_000, batchSize: Int = 100) async {
+        guard database.tryAcquireLease(name: "startup_backfill", owner: owner, ttlSeconds: 120) else { return }
+        defer { database.releaseLease(name: "startup_backfill", owner: owner) }
+
+        let step = max(1, min(batchSize, 100))
+        var changed = 0
+
+        var missingDone = 0
+        while missingDone < maxFiles && !Task.isCancelled {
+            let n = backfillMissing(limit: step, batchSize: step)
+            missingDone += n
+            changed += n
+            if n < step { break }
+            await Task.yield()
         }
-        try? database.write { db in
-            for (id, flag) in updates {
-                try db.execute(sql: "UPDATE files SET is_icloud_offloaded = ? WHERE id = ?", arguments: [flag, id])
+
+        let chunkDone = await backfillFromChunksAsync(limit: chunkLimit, batchSize: step)
+        changed += chunkDone
+
+        let cloudDone = await refreshICloudCacheAsync(limit: maxFiles, batchSize: step)
+        changed += cloudDone
+
+        if changed >= 100 {
+            database.checkpointWAL()
+        }
+    }
+
+    /// Updates cached `files.is_icloud_offloaded` column in batches of at most 100 so searches
+    /// never issue synchronous per-hit filesystem/ubiquity `stat` calls.
+    @discardableResult
+    public func refreshICloudCache(limit: Int = 25_000, batchSize: Int = 100) -> Int {
+        let step = max(1, min(batchSize, 100))
+        var offset = 0
+        var updated = 0
+        while offset < limit {
+            let remaining = min(step, limit - offset)
+            let rows: [(id: String, path: String, current: Int)] = (try? database.queue.read { db in
+                try Row.fetchAll(db, sql: """
+                    SELECT id, current_path, COALESCE(is_icloud_offloaded, 0) AS flag
+                    FROM files
+                    WHERE is_deleted = 0
+                    ORDER BY modified_at DESC
+                    LIMIT ? OFFSET ?
+                    """, arguments: [remaining, offset]).map { row in
+                    (row["id"], row["current_path"], Int((row["flag"] as Int64?) ?? 0))
+                }
+            }) ?? []
+            guard !rows.isEmpty else { break }
+
+            var changes: [(String, Int)] = []
+            for row in rows {
+                let flag = UnifiedSearch.isICloudOffloaded(path: row.path) ? 1 : 0
+                if flag != row.current {
+                    changes.append((row.id, flag))
+                }
             }
+            if !changes.isEmpty {
+                try? database.write { db in
+                    for (id, flag) in changes {
+                        try db.execute(sql: "UPDATE files SET is_icloud_offloaded = ? WHERE id = ?", arguments: [flag, id])
+                    }
+                }
+                updated += changes.count
+            }
+            offset += rows.count
+            if rows.count < remaining { break }
         }
-        return updates.count
+        return updated
+    }
+
+    @discardableResult
+    public func refreshICloudCacheAsync(limit: Int = 25_000, batchSize: Int = 100) async -> Int {
+        let step = max(1, min(batchSize, 100))
+        var offset = 0
+        var updated = 0
+        while offset < limit && !Task.isCancelled {
+            let remaining = min(step, limit - offset)
+            let currentOffset = offset
+            let rows: [(id: String, path: String, current: Int)] = (try? await database.queue.read { db in
+                try Row.fetchAll(db, sql: """
+                    SELECT id, current_path, COALESCE(is_icloud_offloaded, 0) AS flag
+                    FROM files
+                    WHERE is_deleted = 0
+                    ORDER BY modified_at DESC
+                    LIMIT ? OFFSET ?
+                    """, arguments: [remaining, currentOffset]).map { row in
+                    (row["id"], row["current_path"], Int((row["flag"] as Int64?) ?? 0))
+                }
+            }) ?? []
+            guard !rows.isEmpty else { break }
+
+            var changes: [(String, Int)] = []
+            for row in rows {
+                let flag = UnifiedSearch.isICloudOffloaded(path: row.path) ? 1 : 0
+                if flag != row.current {
+                    changes.append((row.id, flag))
+                }
+            }
+            if !changes.isEmpty {
+                try? database.write { db in
+                    for (id, flag) in changes {
+                        try db.execute(sql: "UPDATE files SET is_icloud_offloaded = ? WHERE id = ?", arguments: [flag, id])
+                    }
+                }
+                updated += changes.count
+            }
+            offset += rows.count
+            if rows.count < remaining { break }
+            await Task.yield()
+        }
+        return updated
     }
 }

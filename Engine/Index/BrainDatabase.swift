@@ -206,7 +206,55 @@ public final class BrainDatabase: @unchecked Sendable {
         migrator.registerMigration("schema-v11-dated-fact-snoozes") { db in
             try db.execute(sql: "ALTER TABLE dated_fact_dismissals ADD COLUMN snooze_until REAL;")
         }
+        migrator.registerMigration("schema-v12-part1-speed") { db in
+            try db.execute(sql: "ALTER TABLE files ADD COLUMN entity_rules_version INTEGER NOT NULL DEFAULT 0;")
+            try db.execute(sql: "ALTER TABLE files ADD COLUMN entity_source_mtime REAL NOT NULL DEFAULT 0;")
+            try db.execute(sql: """
+                CREATE TABLE IF NOT EXISTS startup_leases (
+                    name TEXT PRIMARY KEY NOT NULL,
+                    owner TEXT NOT NULL,
+                    expires_at REAL NOT NULL
+                );
+                """)
+            try db.execute(sql: "CREATE INDEX IF NOT EXISTS idx_files_entity_version ON files(is_deleted, entity_rules_version, modified_at);")
+        }
         try migrator.migrate(queue)
+    }
+
+    // MARK: - Startup leases & WAL maintenance
+
+    /// Acquires a short cross-process lease so the Mac app and `dowse-server` do not
+    /// duplicate startup backfill work against the same SQLite database.
+    public func tryAcquireLease(name: String, owner: String, ttlSeconds: TimeInterval = 60, now: TimeInterval = Date().timeIntervalSince1970) -> Bool {
+        (try? write { db in
+            let existing = try Row.fetchOne(db, sql: "SELECT owner, expires_at FROM startup_leases WHERE name = ?", arguments: [name])
+            if let existing {
+                let currentOwner: String = existing["owner"]
+                let expiresAt: Double = existing["expires_at"]
+                if currentOwner != owner && expiresAt > now {
+                    return false
+                }
+            }
+            try db.execute(sql: """
+                INSERT INTO startup_leases (name, owner, expires_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(name) DO UPDATE SET owner = excluded.owner, expires_at = excluded.expires_at
+                """, arguments: [name, owner, now + ttlSeconds])
+            return true
+        }) ?? false
+    }
+
+    public func releaseLease(name: String, owner: String) {
+        try? write { db in
+            try db.execute(sql: "DELETE FROM startup_leases WHERE name = ? AND owner = ?", arguments: [name, owner])
+        }
+    }
+
+    /// Shortens the write-ahead log after large batch writes.
+    public func checkpointWAL() {
+        queue.writeWithoutTransaction { db in
+            try? db.execute(sql: "PRAGMA wal_checkpoint(TRUNCATE);")
+        }
     }
 
     private let writeCounterLock = NSLock()

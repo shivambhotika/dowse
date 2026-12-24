@@ -12,6 +12,7 @@ enum FileThumbnailLoader {
     nonisolated(unsafe) private static let cache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
         cache.countLimit = 400
+        cache.totalCostLimit = 64 * 1024 * 1024 // 64 MB cap
         return cache
     }()
 
@@ -25,7 +26,10 @@ enum FileThumbnailLoader {
         let key = "\(path)|\(modified)" as NSString
         if let cached = cache.object(forKey: key) { return cached }
         let image = await Task.detached(priority: .utility) { await draw(path: path, ext: ext) }.value
-        if let image { cache.setObject(image, forKey: key) }
+        if let image {
+            let cost = max(1, Int(image.size.width * image.size.height * 4))
+            cache.setObject(image, forKey: key, cost: cost)
+        }
         return image
     }
 

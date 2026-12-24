@@ -162,14 +162,25 @@ public final class DowseAppState: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 self.pauseReason = progress.pauseReason
-                if let reason = progress.pauseReason {
-                    self.indexingProgressText = "Paused: \(reason)"
-                } else if progress.queued + progress.processing > 0 {
-                    self.indexingProgressText = "Indexing \(progress.queued + progress.processing) remaining"
-                } else {
-                    self.indexingProgressText = "Up to date"
+                let nextPause = progress.pauseReason
+                if self.pauseReason != nextPause {
+                    self.pauseReason = nextPause
                 }
-                self.refreshStatus()
+                let nextText: String
+                if let reason = progress.pauseReason {
+                    nextText = "Paused: \(reason)"
+                } else if progress.queued + progress.processing > 0 {
+                    nextText = "Indexing \(progress.queued + progress.processing) remaining"
+                } else {
+                    nextText = "Up to date"
+                }
+                if self.indexingProgressText != nextText {
+                    self.indexingProgressText = nextText
+                }
+                let isBusy = progress.queued + progress.processing > 0
+                if isBusy || nextText == "Up to date" {
+                    self.refreshStatus(throttled: isBusy)
+                }
             }
         }
 
@@ -182,21 +193,22 @@ public final class DowseAppState: ObservableObject {
         let warmDB = self.database
         Task.detached(priority: .utility) {
             _ = try? await AppleNaturalLanguageEmbeddingProvider().embed(texts: ["warmup"])
-            _ = DatedFactStore(database: warmDB).refreshAll(batchSize: 200)
+            _ = DatedFactStore(database: warmDB).refreshAll(batchSize: 100)
         }
         // Keep watched folders fresh on launch (skips unchanged & iCloud dataless files).
         let accessibleRoots = bookmarkStore.resolveWatchRoots().filter(\.isAccessible).map(\.root)
         if !accessibleRoots.isEmpty {
             scanRoots(accessibleRoots)
         }
-        // Backfill structured document categories, OCR/PDF entities, added_at, and iCloud cache asynchronously.
+        // Backfill structured document categories, OCR/PDF entities, added_at, and iCloud cache asynchronously under a lease.
         let indexer = self.unifiedSearch.entityIndexer
         let identity = FileIdentityStore(database: self.database)
+        let owner = "dowse-app-\(ProcessInfo.processInfo.processIdentifier)"
         Task.detached(priority: .utility) {
-            _ = indexer.backfillMissing(limit: 25_000)
-            _ = indexer.backfillFromChunks(limit: 4_000)
-            _ = indexer.refreshICloudCache(limit: 25_000)
-            while identity.backfillAddedAt(batchSize: 200) > 0 { }
+            await indexer.runStartupBackfills(owner: owner)
+            while identity.backfillAddedAt(batchSize: 100) > 0 {
+                await Task.yield()
+            }
         }
     }
 
@@ -272,18 +284,37 @@ public final class DowseAppState: ObservableObject {
         }
     }
 
-    public func refreshStatus() {
-        let count = (try? searchEngine.searchableFileCount()) ?? 0
-        if count != searchableCount {
-            searchableCount = count
-            refreshInboxCount()
-            let db = database
-            Task.detached(priority: .utility) {
-                _ = DatedFactStore(database: db).refresh(limit: 50)
+    private var lastStatusCountAt: Date = .distantPast
+    private var statusRefreshInFlight = false
+
+    public func refreshStatus(throttled: Bool = false) {
+        if throttled && Date().timeIntervalSince(lastStatusCountAt) < 2.0 {
+            return
+        }
+        guard !statusRefreshInFlight else { return }
+        statusRefreshInFlight = true
+        lastStatusCountAt = Date()
+        let engine = self.searchEngine
+        let db = self.database
+        let currentPause = self.pauseReason
+        Task.detached(priority: .utility) { [weak self] in
+            let count = (try? engine.searchableFileCount()) ?? 0
+            await MainActor.run {
+                guard let self else { return }
+                self.statusRefreshInFlight = false
+                if count != self.searchableCount {
+                    self.searchableCount = count
+                    self.refreshInboxCount()
+                    Task.detached(priority: .utility) {
+                        _ = DatedFactStore(database: db).refresh(limit: 50)
+                    }
+                }
+                let nextStatus = DesignSystem.countString(self.searchableCount, singular: "file") + (currentPause.map { " · indexing paused, \($0)" } ?? " · on this Mac only")
+                if self.statusText != nextStatus {
+                    self.statusText = nextStatus
+                }
             }
         }
-        // A paused index explains why something new isn't found yet.
-        statusText = DesignSystem.countString(searchableCount, singular: "file") + (pauseReason.map { " · indexing paused, \($0)" } ?? " · offline")
     }
 
     public func preWarmInference() {

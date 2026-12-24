@@ -29,6 +29,56 @@ public final class IndexingCoordinator: @unchecked Sendable {
     private var workerTask: Task<Void, Never>?
     private let progressLock = NSLock()
     private var progressHandlers: [@Sendable (Progress) -> Void] = []
+    private let wakeLock = NSLock()
+    private var wakeContinuation: CheckedContinuation<Void, Never>?
+    private var pendingWake = false
+
+    /// Wakes the idle worker loop immediately when new jobs are enqueued.
+    public func wake() {
+        wakeLock.lock()
+        let cont = wakeContinuation
+        wakeContinuation = nil
+        if cont == nil {
+            pendingWake = true
+        }
+        wakeLock.unlock()
+        cont?.resume()
+    }
+
+    private func waitForWorkOrTimeout(nanoseconds: UInt64 = 60_000_000_000) async {
+        let shouldSkip: Bool = {
+            wakeLock.lock()
+            defer { wakeLock.unlock() }
+            if pendingWake {
+                pendingWake = false
+                return true
+            }
+            return false
+        }()
+        if shouldSkip { return }
+
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                    self.wakeLock.lock()
+                    if self.pendingWake {
+                        self.pendingWake = false
+                        self.wakeLock.unlock()
+                        cont.resume()
+                    } else {
+                        self.wakeContinuation = cont
+                        self.wakeLock.unlock()
+                    }
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: nanoseconds)
+                self.wake()
+            }
+            _ = await group.next()
+            group.cancelAll()
+        }
+    }
 
     public init(database: BrainDatabase, identityStore: FileIdentityStore, throttleProbe: ThrottleProbe, exclusions: ExclusionRules) {
         self.database = database
@@ -132,6 +182,9 @@ public final class IndexingCoordinator: @unchecked Sendable {
                 }
             }
         }
+        if enqueued > 0 {
+            wake()
+        }
         return enqueued
     }
 
@@ -147,6 +200,7 @@ public final class IndexingCoordinator: @unchecked Sendable {
             payload: ["path": url.path],
             priority: IndexingPriority.jobPriority(forPath: url.path, modifiedAt: modified, now: now)
         )
+        wake()
         return record
     }
 
@@ -192,6 +246,7 @@ public final class IndexingCoordinator: @unchecked Sendable {
                 payload: ["path": path],
                 priority: JobQueue.priority(forModifiedAt: modified, now: now)
             )
+            wake()
         }
     }
 
@@ -218,7 +273,7 @@ public final class IndexingCoordinator: @unchecked Sendable {
                 do {
                     guard let job = try self.jobQueue.claim() else {
                         await self.emitProgress(pauseReason: nil)
-                        try? await Task.sleep(nanoseconds: 1_000_000_000)
+                        await self.waitForWorkOrTimeout(nanoseconds: 60_000_000_000)
                         continue
                     }
                     await self.emitProgress(pauseReason: nil)
@@ -238,6 +293,7 @@ public final class IndexingCoordinator: @unchecked Sendable {
     public func stop() {
         workerTask?.cancel()
         workerTask = nil
+        wake()
     }
 
     /// The built-in indexFile handler: register identity, then chain extraction.

@@ -99,9 +99,7 @@ final class CompanionServer: @unchecked Sendable {
                 self.emitJSON(info)
                 self.startNetworkMonitor()
                 Task.detached(priority: .utility) {
-                    _ = self.unifiedSearch.entityIndexer.backfillMissing(limit: 25_000)
-                    _ = self.unifiedSearch.entityIndexer.backfillFromChunks(limit: 4_000)
-                    _ = self.unifiedSearch.entityIndexer.refreshICloudCache(limit: 25_000)
+                    await self.unifiedSearch.entityIndexer.runStartupBackfills(owner: "dowse-server-\(ProcessInfo.processInfo.processIdentifier)")
                 }
             case .failed(let error):
                 self.emitJSON(["event": "error", "error": "\(error)"])
