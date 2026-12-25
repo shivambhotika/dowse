@@ -42,6 +42,8 @@
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Dowse uses the camera to scan the pairing QR code shown on your Mac.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Dowse uses Face ID to unlock your Vault.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Dowse connects to your Mac over Wi-Fi or Tailscale to search and preview your files locally.</string>
 	<key>UILaunchScreen</key>
