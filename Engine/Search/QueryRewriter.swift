@@ -135,7 +135,7 @@ public enum QueryRewriter {
         let base = rewrite(rawQuery)
         guard base.coreTerms.count >= 4 else { return base }
         #if canImport(FoundationModels)
-        if #available(macOS 26.0, *), SystemLanguageModel.default.isAvailable {
+        if #available(macOS 26.0, *), AppleFoundationModelsSupport.isAvailable {
             let prompt = """
                 Extract 2 to 4 concise lowercase search keywords (no punctuation, comma-separated) for finding this personal file on a Mac.
                 Query: "\(rawQuery)"

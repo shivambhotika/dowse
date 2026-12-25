@@ -596,7 +596,7 @@ private struct ModelsSettingsTab: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("AI & Models (Apple Silicon)")
+                Text(AppleFoundationModelsSupport.isRealIntelMac() ? "AI & Models (Intel)" : "AI & Models (Apple Silicon)")
                     .font(DesignSystem.windowTitleFont)
                 Text("All inference runs locally on-device with zero telemetry and automatic 120s idle unload.")
                     .font(.system(size: 12))

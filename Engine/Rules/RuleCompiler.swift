@@ -57,7 +57,7 @@ public struct RuleCompiler: Sendable {
         }
 
         #if canImport(FoundationModels)
-        if #available(macOS 26.0, *), SystemLanguageModel.default.isAvailable {
+        if #available(macOS 26.0, *), AppleFoundationModelsSupport.isAvailable {
             let instructions = """
                 Normalize the user's file rule into ONE line of this exact form, or reply NONE:
                 move <ext|any> files [containing <word>] [from <folder>] to <folder>
