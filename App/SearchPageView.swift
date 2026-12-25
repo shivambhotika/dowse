@@ -242,10 +242,7 @@ struct SearchPageView: View {
         } else if model.hits.isEmpty {
             noResults
         } else {
-            HSplitView {
-                results.frame(minWidth: 330, idealWidth: 440, maxWidth: .infinity, maxHeight: .infinity)
-                if let hit = model.selectedHit { preview(hit).frame(minWidth: 300, idealWidth: 400, maxWidth: .infinity, maxHeight: .infinity) }
-            }
+            ListAndDetail(share: 0.48, limits: 300...640, list: { results }, detail: model.selectedHit.map { preview($0) })
         }
     }
 
@@ -437,9 +434,10 @@ private struct AnswerPane: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(28)
         case .answered(let answer):
             let source = answer.sources.first { $0.id == model.selectedSourceID } ?? answer.sources.first
-            HSplitView {
-                answerColumn(answer, shown: source).frame(minWidth: 330, idealWidth: 430, maxWidth: .infinity, maxHeight: .infinity)
-                if let source {
+            ListAndDetail(
+                share: 0.48, limits: 300...640,
+                list: { answerColumn(answer, shown: source) },
+                detail: source.map { source in
                     SplitPreviewView(
                         path: source.path, fileName: source.fileName, snippet: source.passage.isEmpty ? nil : source.passage,
                         pageNumber: source.pageNumber, lineStart: source.lineStart, mediaTimestampMs: source.mediaTimestampMs,
@@ -448,9 +446,8 @@ private struct AnswerPane: View {
                     )
                     .id(source.id)
                     .background(DesignSystem.raised)
-                    .frame(minWidth: 300, idealWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
                 }
-            }
+            )
         case .abstained(let names, let ids):
             nothingFound(title: "I couldn’t find that.", detail: "Nothing in your files matched closely enough to answer with proof.", names: names, ids: ids)
         case .unanswerable:

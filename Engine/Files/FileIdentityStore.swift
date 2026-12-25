@@ -119,6 +119,25 @@ public final class FileIdentityStore: @unchecked Sendable {
         self.database = database
     }
 
+    private let bookmarkCheckLock = NSLock()
+    private var noBookmarksUntil = Date.distantPast
+
+    /// Whether any file has a saved bookmark. The answer needs a read of the whole table, so
+    /// "none" is remembered for a minute; otherwise every new file would pay for it.
+    private func hasBookmarkedRows() throws -> Bool {
+        bookmarkCheckLock.lock()
+        defer { bookmarkCheckLock.unlock() }
+        if Date() < noBookmarksUntil { return false }
+        let found = try database.queue.read { db in
+            try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM files WHERE is_deleted = 0 AND bookmark_data IS NOT NULL)") ?? false
+        }
+        if !found { noBookmarksUntil = Date().addingTimeInterval(60) }
+        return found
+    }
+
+    /// Batches up to this size are matched with indexed lookups instead of a full table read.
+    static let targetedLookupLimit = 1_000
+
     @discardableResult
     public func registerFile(at url: URL) throws -> FileRecord {
         try registerFiles(at: [url])[0]
@@ -189,19 +208,27 @@ public final class FileIdentityStore: @unchecked Sendable {
             try upsertVolume(uuid: capture.volumeUUID, label: capture.volumeLabel, isMounted: true)
         }
 
-        // Bulk-load existing records for in-memory matching: two indexed queries total
-        // instead of three queries per file.
+        // Load existing records for in-memory matching. A large scan reads the table once.
+        // A small batch looks up only its own files through the path and inode indexes:
+        // reading every row for one file blocked the whole app on libraries of 100,000+ files.
         var byInodeVolume: [String: FileRecord] = [:]
         var byPath: [String: FileRecord] = [:]
-        var hasBookmarkedRows = false
+        func remember(_ row: Row) {
+            let record = FileRecord(row: row)
+            byInodeVolume["\(record.volumeUUID):\(record.fileInode)"] = record
+            byPath[record.currentPath] = record
+        }
         try database.queue.read { db in
-            let rows = try Row.fetchAll(db, sql: "SELECT * FROM files WHERE is_deleted = 0")
-            for row in rows {
-                let record = FileRecord(row: row)
-                byInodeVolume["\(record.volumeUUID):\(record.fileInode)"] = record
-                byPath[record.currentPath] = record
-                if record.bookmarkData != nil {
-                    hasBookmarkedRows = true
+            if captures.count > Self.targetedLookupLimit {
+                try Row.fetchAll(db, sql: "SELECT * FROM files WHERE is_deleted = 0").forEach(remember)
+            } else {
+                // The "+" keeps SQLite on the path and inode indexes. Without it, it may choose the
+                // index on `is_deleted`, which matches every file.
+                let inodeLookup = try db.cachedStatement(sql: "SELECT * FROM files WHERE volume_uuid = ? AND file_inode = ? AND +is_deleted = 0")
+                let pathLookup = try db.cachedStatement(sql: "SELECT * FROM files WHERE current_path = ? AND +is_deleted = 0")
+                for capture in captures {
+                    try Row.fetchAll(inodeLookup, arguments: [capture.volumeUUID, capture.inode]).forEach(remember)
+                    try Row.fetchAll(pathLookup, arguments: [capture.path]).forEach(remember)
                 }
             }
         }
@@ -225,7 +252,7 @@ public final class FileIdentityStore: @unchecked Sendable {
             if matched == nil {
                 matched = byPath[capture.path]
             }
-            if matched == nil, hasBookmarkedRows {
+            if matched == nil, try hasBookmarkedRows() {
                 matched = try findByBookmark(for: capture.path)
             }
 
@@ -252,7 +279,10 @@ public final class FileIdentityStore: @unchecked Sendable {
                 existing.byteSize = capture.byteSize
                 existing.modifiedAt = capture.modifiedAt.timeIntervalSince1970
                 existing.isDeleted = false
-                pendingWrites.append(PendingWrite(record: existing))
+                // Nothing changed since the last scan, so there is nothing to save.
+                if existing != matched {
+                    pendingWrites.append(PendingWrite(record: existing))
+                }
                 resultRecords.append(existing)
                 byInodeVolume["\(existing.volumeUUID):\(existing.fileInode)"] = existing
                 byPath[existing.currentPath] = existing
@@ -278,6 +308,7 @@ public final class FileIdentityStore: @unchecked Sendable {
             }
         }
 
+        guard !pendingWrites.isEmpty else { return resultRecords }
         try database.write { db in
             // Multi-row inserts in chunks: far less per-statement overhead than one
             // INSERT per file, which matters at 10k+ files (review bug 4) now that
@@ -361,6 +392,20 @@ public final class FileIdentityStore: @unchecked Sendable {
         return true
     }
 
+    /// Size and date of every file Dowse has already read. The hash is saved only when a file is read,
+    /// so a file without one, or one marked as changed, still needs reading.
+    public func finishedFiles() throws -> [String: (byteSize: Int64, modifiedAt: Double)] {
+        try database.queue.read { db in
+            var result: [String: (byteSize: Int64, modifiedAt: Double)] = [:]
+            let rows = try Row.fetchCursor(db, sql: """
+                SELECT current_path, byte_size, modified_at FROM files
+                WHERE is_deleted = 0 AND needs_reindex = 0 AND sha256 IS NOT NULL
+                """)
+            while let row = try rows.next() { result[row[0]] = (row[1], row[2]) }
+            return result
+        }
+    }
+
     public func clearNeedsReindex(id: String) throws {
         try database.write { db in
             try db.execute(literal: "UPDATE files SET needs_reindex = 0 WHERE id = \(id)")
@@ -407,7 +452,7 @@ public final class FileIdentityStore: @unchecked Sendable {
                 db,
                 SQLRequest<Row>(literal: """
                     SELECT * FROM files
-                    WHERE volume_uuid = \(volumeUUID) AND file_inode = \(inode) AND is_deleted = 0
+                    WHERE volume_uuid = \(volumeUUID) AND file_inode = \(inode) AND +is_deleted = 0
                     """)
             ).map(FileRecord.init(row:))
         }

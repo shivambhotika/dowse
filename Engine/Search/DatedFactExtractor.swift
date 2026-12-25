@@ -87,6 +87,15 @@ public enum DatedFactExtractor {
         "oct": 10, "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12
     ]
 
+    // Built once. Building them again for every sentence was slow on a large library.
+    private static func regex(_ pattern: String) -> NSRegularExpression {
+        try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+    }
+    private static let isoDate = regex(#"\b(\d{4})-(\d{2})-(\d{2})\b"#)
+    private static let dayMonthYear = regex(#"\b(\d{1,2})(?:st|nd|rd|th)?\s+(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec),?\s+(\d{4})\b"#)
+    private static let monthDayYear = regex(#"\b(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b"#)
+    private static let longNumber = regex(#"\b\d{4}[\s\-]?\d{4}[\s\-]?\d{4}(?:[\s\-]?\d{4})?\b"#)
+
     public struct ExtractedCandidate: Equatable, Sendable {
         public let kind: DatedFact.Kind
         public let isoDate: String
@@ -155,19 +164,19 @@ public enum DatedFactExtractor {
     /// Deliberately rejects ambiguous numeric slash/dash dates like `03/04/2026`.
     static func extractUnambiguousDate(from text: String) -> String? {
         // ISO: 2027-03-14
-        if let m = firstMatch(text, pattern: #"\b(\d{4})-(\d{2})-(\d{2})\b"#),
+        if let m = firstMatch(text, isoDate),
            let y = Int(m[1]), let mo = Int(m[2]), let d = Int(m[3]),
            isValidDate(year: y, month: mo, day: d) {
             return String(format: "%04d-%02d-%02d", y, mo, d)
         }
         // Day Month Year: 14 March 2027 / 14th Mar 2027
-        if let m = firstMatch(text, pattern: #"\b(\d{1,2})(?:st|nd|rd|th)?\s+(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec),?\s+(\d{4})\b"#),
+        if let m = firstMatch(text, dayMonthYear),
            let d = Int(m[1]), let mo = monthMap[m[2].lowercased()], let y = Int(m[3]),
            isValidDate(year: y, month: mo, day: d) {
             return String(format: "%04d-%02d-%02d", y, mo, d)
         }
         // Month Day Year: March 14, 2027
-        if let m = firstMatch(text, pattern: #"\b(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b"#),
+        if let m = firstMatch(text, monthDayYear),
            let mo = monthMap[m[1].lowercased()], let d = Int(m[2]), let y = Int(m[3]),
            isValidDate(year: y, month: mo, day: d) {
             return String(format: "%04d-%02d-%02d", y, mo, d)
@@ -185,8 +194,7 @@ public enum DatedFactExtractor {
         return back.year == year && back.month == month && back.day == day
     }
 
-    private static func firstMatch(_ text: String, pattern: String) -> [String]? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+    private static func firstMatch(_ text: String, _ regex: NSRegularExpression) -> [String]? {
         let range = NSRange(text.startIndex..., in: text)
         guard let match = regex.firstMatch(in: text, range: range) else { return nil }
         return (0..<match.numberOfRanges).compactMap { idx in
@@ -196,11 +204,54 @@ public enum DatedFactExtractor {
     }
 
     private static func redactNumbers(in text: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: #"\b\d{4}[\s\-]?\d{4}[\s\-]?\d{4}(?:[\s\-]?\d{4})?\b"#) else {
-            return text
-        }
         let range = NSRange(text.startIndex..., in: text)
-        return regex.stringByReplacingMatches(in: text, range: range, withTemplate: "••••")
+        return longNumber.stringByReplacingMatches(in: text, range: range, withTemplate: "••••")
+    }
+}
+
+/// Decides which files may put a date in Coming Up: papers, letters, sheets and pictures of them.
+/// Code, web pages, Markdown notes and anything inside a software project are left out, because
+/// their dates belong to someone's sample data and not to the owner's life.
+public enum DatedFactSource {
+    static let extensions = [
+        "pdf", "doc", "docx", "pages", "rtf", "rtfd", "odt", "txt", "eml", "emlx",
+        "xls", "xlsx", "numbers", "csv", "jpg", "jpeg", "png", "heic", "webp", "tif", "tiff"
+    ]
+    /// Folders made by build and AI coding tools.
+    static let toolFolders = ["codex", "node_modules", "intermediates", "site-packages", "fixtures", "testdata"]
+    static let projectMarkers = [
+        ".git", "package.json", "Package.swift", "Cargo.toml", "pyproject.toml", "go.mod",
+        "build.gradle", "build.gradle.kts", "pubspec.yaml"
+    ]
+
+    /// Applies to a `files` table with the alias `f`. Holds only the fixed words above.
+    static let sqlFilter: String = {
+        let kinds = extensions.map { "'\($0)'" }.joined(separator: ", ")
+        let folders = toolFolders.map { "LOWER(f.current_path) NOT LIKE '%/\($0)/%'" }.joined(separator: " AND ")
+        return "(LOWER(COALESCE(f.file_extension, '')) IN (\(kinds)) AND \(folders))"
+    }()
+
+    /// Remembers each folder's answer, so a folder of 500 papers is checked once.
+    struct FolderCheck {
+        private var known: [String: Bool] = [:]
+        private let home = NSHomeDirectory()
+
+        mutating func isProject(path: String) -> Bool {
+            check(folder: (path as NSString).deletingLastPathComponent)
+        }
+
+        private mutating func check(folder: String) -> Bool {
+            // The home folder and its main folders are never a project themselves.
+            if folder.isEmpty || folder == "/" || folder == home { return false }
+            let parent = (folder as NSString).deletingLastPathComponent
+            if parent == home { return false }
+            if let answer = known[folder] { return answer }
+            let base = folder as NSString
+            let answer = DatedFactSource.projectMarkers.contains { FileManager.default.fileExists(atPath: base.appendingPathComponent($0)) }
+                || check(folder: parent)
+            known[folder] = answer
+            return answer
+        }
     }
 }
 
@@ -216,9 +267,15 @@ public struct DatedFactStore: Sendable {
     @discardableResult
     public func refreshFile(id fileID: String) -> Int {
         let now = Date().timeIntervalSince1970
-        guard let mtime: Double = try? database.queue.read({ db in
-            try Double.fetchOne(db, sql: "SELECT modified_at FROM files WHERE id = ? AND is_deleted = 0", arguments: [fileID])
+        guard let file: (mtime: Double, path: String, allowed: Bool) = try? database.queue.read({ db in
+            try Row.fetchOne(db, sql: """
+                SELECT f.modified_at, f.current_path, (\(DatedFactSource.sqlFilter)) AS allowed
+                FROM files f WHERE f.id = ? AND f.is_deleted = 0
+                """, arguments: [fileID]).map { ($0["modified_at"], $0["current_path"], $0["allowed"]) }
         }) else { return 0 }
+        let mtime = file.mtime
+        var folders = DatedFactSource.FolderCheck()
+        let isSource = file.allowed && !folders.isProject(path: file.path)
         let chunks: [(text: String, pageNumber: Int?)] = (try? database.queue.read { db in
             try Row.fetchAll(db, sql: """
                 SELECT text_content, page_number FROM chunks WHERE file_id = ? ORDER BY chunk_index
@@ -226,7 +283,7 @@ public struct DatedFactStore: Sendable {
                 (text: (row["text_content"] as String?) ?? "", pageNumber: row["page_number"] as Int?)
             }
         }) ?? []
-        let extracted = DatedFactExtractor.extract(chunks: chunks)
+        let extracted = isSource ? DatedFactExtractor.extract(chunks: chunks) : []
         let wrote: Int = (try? database.write { db in
             try db.execute(sql: "DELETE FROM dated_facts WHERE file_id = ?", arguments: [fileID])
             for cand in extracted {
@@ -253,8 +310,11 @@ public struct DatedFactStore: Sendable {
     @discardableResult
     public func refresh(limit: Int = 200, isPaused: () -> Bool = { false }) -> Int {
         guard !isPaused() else { return 0 }
-        let now = Date().timeIntervalSince1970
+        prepareScan()
+        return scan(pendingFiles(limit: limit), isPaused: isPaused).factsAdded
+    }
 
+    private func prepareScan() {
         // Remove facts and scan markers for deleted files.
         _ = try? database.write { db in
             try db.execute(sql: """
@@ -263,21 +323,14 @@ public struct DatedFactStore: Sendable {
                 """)
         }
 
-        let files: [(id: String, mtime: Double)] = (try? database.queue.read { db in
-            try Row.fetchAll(db, sql: """
-                SELECT f.id, f.modified_at
-                FROM files f
-                LEFT JOIN dated_fact_scans s ON s.file_id = f.id
-                WHERE f.is_deleted = 0
-                  AND EXISTS (SELECT 1 FROM chunks c WHERE c.file_id = f.id)
-                  AND (s.file_id IS NULL OR s.file_mtime != f.modified_at)
-                ORDER BY f.modified_at DESC
-                LIMIT ?
-                """, arguments: [limit]).map { row in
-                (id: row["id"], mtime: row["modified_at"])
-            }
-        }) ?? []
+        removeFactsFromOtherSources()
+    }
 
+    /// Reads each file and saves its dates in its own small transaction.
+    private func scan(_ files: [(id: String, path: String, mtime: Double)], isPaused: () -> Bool) -> (saved: Int, factsAdded: Int) {
+        let now = Date().timeIntervalSince1970
+        var saved = 0
+        var folders = DatedFactSource.FolderCheck()
         var factsAdded = 0
         for f in files {
             if isPaused() { break }
@@ -288,8 +341,8 @@ public struct DatedFactStore: Sendable {
                     (text: (row["text_content"] as String?) ?? "", pageNumber: row["page_number"] as Int?)
                 }
             }) ?? []
-            let extracted = DatedFactExtractor.extract(chunks: chunks)
-            let wrote: Int = (try? database.write { db in
+            let extracted = folders.isProject(path: f.path) ? [] : DatedFactExtractor.extract(chunks: chunks)
+            let wrote: Int? = try? database.write { db in
                 try db.execute(sql: "DELETE FROM dated_facts WHERE file_id = ?", arguments: [f.id])
                 for cand in extracted {
                     try db.execute(sql: """
@@ -305,33 +358,64 @@ public struct DatedFactStore: Sendable {
                     VALUES (?, ?, ?)
                     """, arguments: [f.id, f.mtime, now])
                 return extracted.count
-            }) ?? 0
-            factsAdded += wrote
+            }
+            if let wrote {
+                saved += 1
+                factsAdded += wrote
+            }
         }
-        return factsAdded
+        return (saved, factsAdded)
     }
 
     /// Continues in batches until every indexed file is scanned, `isPaused()` returns true,
     /// or a batch makes no progress (preventing infinite loops if SQLite writes fail).
     @discardableResult
     public func refreshAll(batchSize: Int = 200, isPaused: () -> Bool = { false }) -> Int {
+        guard !isPaused() else { return 0 }
+        prepareScan()
+        // Each look at the waiting list reads the whole library, so take many files at a time.
+        // Files are still saved one by one, and `isPaused` is checked before each.
         var total = 0
-        var lastPending = Int.max
         while !isPaused() {
-            let pending: Int = (try? database.queue.read { db in
-                try Int.fetchOne(db, sql: """
-                    SELECT COUNT(*) FROM files f
-                    LEFT JOIN dated_fact_scans s ON s.file_id = f.id
-                    WHERE f.is_deleted = 0
-                      AND EXISTS (SELECT 1 FROM chunks c WHERE c.file_id = f.id)
-                      AND (s.file_id IS NULL OR s.file_mtime != f.modified_at)
-                    """) ?? 0
-            }) ?? 0
-            if pending == 0 || pending >= lastPending { break }
-            lastPending = pending
-            total += refresh(limit: batchSize, isPaused: isPaused)
+            let files = pendingFiles(limit: max(batchSize, 5_000))
+            guard !files.isEmpty else { break }
+            let result = scan(files, isPaused: isPaused)
+            total += result.factsAdded
+            if result.saved == 0 { break }
         }
         return total
+    }
+
+    private func pendingFiles(limit: Int) -> [(id: String, path: String, mtime: Double)] {
+        (try? database.queue.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT f.id, f.current_path, f.modified_at
+                FROM files f
+                LEFT JOIN dated_fact_scans s ON s.file_id = f.id
+                WHERE f.is_deleted = 0
+                  AND \(DatedFactSource.sqlFilter)
+                  AND (s.file_id IS NULL OR s.file_mtime != f.modified_at)
+                  AND EXISTS (SELECT 1 FROM chunks c WHERE c.file_id = f.id)
+                ORDER BY f.modified_at DESC
+                LIMIT ?
+                """, arguments: [limit]).map { ($0["id"], $0["current_path"], $0["modified_at"]) }
+        }) ?? []
+    }
+
+    /// Clears dates that an older version took from code, notes and project folders.
+    private func removeFactsFromOtherSources() {
+        let sources: [(id: String, path: String, allowed: Bool)] = (try? database.queue.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT DISTINCT f.id, f.current_path, (\(DatedFactSource.sqlFilter)) AS allowed
+                FROM dated_facts df JOIN files f ON f.id = df.file_id
+                """).map { ($0["id"], $0["current_path"], $0["allowed"]) }
+        }) ?? []
+        var folders = DatedFactSource.FolderCheck()
+        let unwanted = sources.filter { !$0.allowed || folders.isProject(path: $0.path) }.map(\.id)
+        guard !unwanted.isEmpty else { return }
+        _ = try? database.write { db in
+            for id in unwanted { try db.execute(sql: "DELETE FROM dated_facts WHERE file_id = ?", arguments: [id]) }
+        }
     }
 
     public struct GroupedFacts: Equatable, Sendable {
@@ -364,7 +448,7 @@ public struct DatedFactStore: Sendable {
                     SELECT df.id, df.file_id, f.file_name, f.current_path, df.fact_kind,
                            df.fact_date, df.page_number, df.sentence, df.file_mtime
                     FROM dated_facts df
-                    JOIN files f ON f.id = df.file_id AND f.is_deleted = 0
+                    JOIN files f ON f.id = df.file_id AND f.is_deleted = 0 AND \(DatedFactSource.sqlFilter)
                     WHERE NOT EXISTS (
                         SELECT 1 FROM dated_fact_dismissals d
                         WHERE d.file_id = df.file_id
@@ -407,7 +491,7 @@ public struct DatedFactStore: Sendable {
                 SELECT df.id, df.file_id, f.file_name, f.current_path, df.fact_kind,
                        df.fact_date, df.page_number, df.sentence, df.file_mtime
                 FROM dated_facts df
-                JOIN files f ON f.id = df.file_id AND f.is_deleted = 0
+                JOIN files f ON f.id = df.file_id AND f.is_deleted = 0 AND \(DatedFactSource.sqlFilter)
                 WHERE NOT EXISTS (
                     SELECT 1 FROM dated_fact_dismissals d
                     WHERE d.file_id = df.file_id

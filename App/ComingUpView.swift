@@ -32,17 +32,12 @@ struct ComingUpView: View {
     }
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
+            DesignSystem.PageHeader("Coming Up")
             if facts.isEmpty {
-                VStack(spacing: 0) {
-                    DesignSystem.PageHeader("Coming Up")
-                    if state.comingUpLoaded { emptyState } else { ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity) }
-                }
+                if state.comingUpLoaded { emptyState } else { ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity) }
             } else {
-                HSplitView {
-                    list.frame(minWidth: 320, idealWidth: 430, maxWidth: .infinity, maxHeight: .infinity)
-                    if let selected { detail(selected).frame(minWidth: 320, idealWidth: 400, maxWidth: .infinity, maxHeight: .infinity) }
-                }
+                ListAndDetail(share: 0.48, limits: 300...560, list: { list }, detail: selected.map { detail($0) })
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -70,7 +65,7 @@ struct ComingUpView: View {
                         .font(DesignSystem.detailFont).foregroundStyle(.secondary).padding(.top, 24)
                 }
                 .padding(.horizontal, 28)
-                .padding(.vertical, 20)
+                .padding(.bottom, 20)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .focusable()
@@ -145,12 +140,21 @@ struct ComingUpView: View {
             )
             .id(fact.id)
 
-            HStack(spacing: 8) {
-                Button("Open File") { open(fact) }.buttonStyle(DesignSystem.OreButtonStyle())
-                Menu("Remind Me") { reminders(fact) }.fixedSize()
-                Menu("Wrong?") { corrections(fact) }.fixedSize()
-                Spacer(minLength: 0)
+            // In a narrow window the two menus become one, so no button is squeezed.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Button("Open File") { open(fact) }.buttonStyle(DesignSystem.OreButtonStyle())
+                    Menu("Remind Me") { reminders(fact) }
+                    Menu("Wrong?") { corrections(fact) }
+                }
+                .fixedSize()
+                HStack(spacing: 8) {
+                    Button("Open File") { open(fact) }.buttonStyle(DesignSystem.OreButtonStyle())
+                    Menu("More") { reminders(fact); Divider(); corrections(fact) }
+                }
+                .fixedSize()
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 24).padding(.vertical, 14)
         }
         .background(DesignSystem.raised)

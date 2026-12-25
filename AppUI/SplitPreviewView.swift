@@ -45,9 +45,9 @@ public enum FileKindVisuals {
         case "xlsx", "xls", "csv": return "XLS"
         case "docx", "doc": return "DOC"
         case "key": return "KEY"
-        case "mp4", "mov", "m4v": return "MOV"
+        case "mp4", "mov", "m4v": return ext.uppercased()
         case "mp3", "m4a", "wav": return "AUD"
-        case "zip", "dmg", "pkg": return "ZIP"
+        case "zip", "dmg", "pkg": return ext.uppercased()
         case "md", "txt": return "TXT"
         default: return nil
         }

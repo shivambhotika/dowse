@@ -19,7 +19,9 @@ public enum BrainDatabaseError: Error, Equatable, Sendable, LocalizedError {
 }
 
 public final class BrainDatabase: @unchecked Sendable {
-    public let queue: DatabaseQueue
+    /// A pool for the real database, so screens can read while background work writes.
+    /// Tests use an in-memory queue, which cannot be shared between connections.
+    public let queue: any DatabaseWriter
     public static let latestSchemaID = "schema-v16-privacy-hardening"
 
     public init(path: String) throws {
@@ -39,7 +41,7 @@ public final class BrainDatabase: @unchecked Sendable {
             }
         }
 
-        queue = try DatabaseQueue(path: path, configuration: configuration)
+        queue = try DatabasePool(path: path, configuration: configuration)
         try migrate(databasePath: path)
     }
 

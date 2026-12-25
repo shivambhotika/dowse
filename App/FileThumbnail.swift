@@ -115,6 +115,33 @@ struct FileRow<Trailing: View>: View {
     }
 }
 
+/// A page with a list and, beside it, the chosen item. Always exactly as wide as its page.
+/// `HSplitView` was used here before: inside the main window it pushed the sidebar off the
+/// left edge when both sides needed room, and left an empty strip on the right.
+struct ListAndDetail<List: View, Detail: View>: View {
+    /// How much of the page the detail takes, and the limits it stays within.
+    var share: CGFloat
+    var limits: ClosedRange<CGFloat>
+    @ViewBuilder var list: List
+    /// Nothing is shown beside the list when this is nil.
+    var detail: Detail?
+
+    var body: some View {
+        GeometryReader { page in
+            HStack(spacing: 0) {
+                list.frame(maxWidth: .infinity, maxHeight: .infinity)
+                if let detail {
+                    Rectangle().fill(DesignSystem.hairline).frame(width: 1).accessibilityHidden(true)
+                    detail
+                        .frame(width: min(max(page.size.width * share, limits.lowerBound), limits.upperBound))
+                        .frame(maxHeight: .infinity)
+                        .clipped()
+                }
+            }
+        }
+    }
+}
+
 /// Turns stored dates into the words people use: "4 days", "Tomorrow", "Pay by 28 December".
 enum DueWords {
     static func daysLeft(_ fact: DatedFact, now: Date = Date()) -> Int? {
@@ -126,8 +153,9 @@ enum DueWords {
     static func countdown(_ fact: DatedFact, now: Date = Date()) -> String {
         guard let days = daysLeft(fact, now: now) else { return "" }
         switch days {
-        case ..<(-1): return "\(-days) days late"
-        case -1: return "1 day late"
+        // Only a payment can be late. A lease or a passport date has simply passed.
+        case ..<(-1): return "\(-days) days \(fact.kind == .paymentDue ? "late" : "ago")"
+        case -1: return fact.kind == .paymentDue ? "1 day late" : "Yesterday"
         case 0: return "Today"
         case 1: return "Tomorrow"
         case ..<90: return "\(days) days"

@@ -34,7 +34,7 @@ struct DowseMCPMain {
                     "capabilities": ["tools": [String: Any]()],
                     "serverInfo": [
                         "name": "dowse-mcp",
-                        "version": "1.1.0"
+                        "version": "1.1.1"
                     ]
                 ])
 

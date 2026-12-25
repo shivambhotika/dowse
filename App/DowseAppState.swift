@@ -290,14 +290,13 @@ public final class DowseAppState: ObservableObject {
     private var statusRefreshInFlight = false
 
     public func refreshStatus(throttled: Bool = false) {
-        if throttled && Date().timeIntervalSince(lastStatusCountAt) < 2.0 {
+        if throttled && Date().timeIntervalSince(lastStatusCountAt) < 10 {
             return
         }
         guard !statusRefreshInFlight else { return }
         statusRefreshInFlight = true
         lastStatusCountAt = Date()
         let engine = self.searchEngine
-        let db = self.database
         let currentPause = self.pauseReason
         Task.detached(priority: .utility) { [weak self] in
             let count = (try? engine.searchableFileCount()) ?? 0
@@ -306,10 +305,8 @@ public final class DowseAppState: ObservableObject {
                 self.statusRefreshInFlight = false
                 if count != self.searchableCount {
                     self.searchableCount = count
+                    // Dates are read as each file is indexed, so nothing more to scan here.
                     self.refreshInboxCount()
-                    Task.detached(priority: .utility) {
-                        _ = DatedFactStore(database: db).refresh(limit: 50)
-                    }
                 }
                 let nextStatus = DesignSystem.countString(self.searchableCount, singular: "file") + (currentPause.map { " · indexing paused, \($0)" } ?? " · on this Mac only")
                 if self.statusText != nextStatus {

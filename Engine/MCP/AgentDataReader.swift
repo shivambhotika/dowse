@@ -129,7 +129,7 @@ public struct AgentDataReader: Sendable {
             if let id = targetID {
                 fileRow = try Row.fetchOne(db, sql: "SELECT id FROM files WHERE id = ? AND is_deleted = 0", arguments: [id])
             } else {
-                fileRow = try Row.fetchOne(db, sql: "SELECT id FROM files WHERE current_path = ? AND is_deleted = 0", arguments: [targetPath!])
+                fileRow = try Row.fetchOne(db, sql: "SELECT id FROM files WHERE current_path = ? AND +is_deleted = 0", arguments: [targetPath!])
             }
             guard let fileRow else { return nil }
             let fid: String = fileRow["id"]

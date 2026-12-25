@@ -106,7 +106,8 @@ public final class IndexingCoordinator: @unchecked Sendable {
     // MARK: - Scanning
 
     /// Enqueue index jobs for every non-excluded file under the roots, recency-first.
-    /// Files unseen for 30 days+ still index, just after the recent ones. Returns the
+    /// Files unseen for 30 days+ still index, just after the recent ones. Files that were
+    /// already read and have not changed since are skipped. Returns the
     /// number of jobs enqueued. Runs synchronously — call it off the main thread.
     @discardableResult
     public func scanRoots(_ roots: [FolderWatcher.WatchRoot]) throws -> Int {
@@ -142,13 +143,31 @@ public final class IndexingCoordinator: @unchecked Sendable {
             _ = try? identityStore.registerFiles(at: pass1URLs)
         }
         // Track unique job paths queued in Pass 2 (Pass 1 is metadata-only registration, never double-counted).
-        var queuedPaths = Set<String>()
+        var queuedPaths = try jobQueue.livePathsToIndex()
+        let finished = try identityStore.finishedFiles()
+        var waiting: [(payload: [String: String], priority: Int)] = []
+        func saveWaiting() throws {
+            guard !waiting.isEmpty else { return }
+            try jobQueue.enqueueAll(type: .indexFile, waiting)
+            waiting.removeAll(keepingCapacity: true)
+            wake()
+        }
+        // Files that are only in iCloud are saved in groups of 100, not one at a time.
+        var placeholders: [URL] = []
+        func savePlaceholders() {
+            guard !placeholders.isEmpty else { return }
+            if (try? identityStore.registerFiles(at: placeholders)) == nil {
+                // One file vanished while scanning: save the others.
+                for url in placeholders { _ = try? identityStore.registerFile(at: url) }
+            }
+            placeholders.removeAll(keepingCapacity: true)
+        }
 
         // Pass 2 (full depth, priority-tiered): enqueue extraction jobs.
         for root in roots {
             guard let enumerator = FileManager.default.enumerator(
                 at: URL(fileURLWithPath: root.path),
-                includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey],
+                includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey, .fileSizeKey, .ubiquitousItemDownloadingStatusKey],
                 options: [.skipsHiddenFiles]
             ) else {
                 continue
@@ -168,21 +187,29 @@ public final class IndexingCoordinator: @unchecked Sendable {
                 // immediately so they stay searchable, without triggering any byte download.
                 if let status = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]).ubiquitousItemDownloadingStatus,
                    status == .notDownloaded {
-                    _ = try? identityStore.registerFile(at: url)
+                    placeholders.append(url)
+                    if placeholders.count == 100 { savePlaceholders() }
                     enqueued += 1
                     continue
                 }
-                let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate?.timeIntervalSince1970) ?? now
+                let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+                let modified = values?.contentModificationDate?.timeIntervalSince1970 ?? now
+                if let known = finished[url.standardizedFileURL.path], let size = values?.fileSize,
+                   known.byteSize == Int64(size), abs(known.modifiedAt - modified) < 0.001 {
+                    continue
+                }
                 if queuedPaths.insert(path).inserted {
-                    _ = try jobQueue.enqueueUnique(
-                        type: .indexFile,
+                    waiting.append((
                         payload: ["path": path, "rootID": root.id],
                         priority: IndexingPriority.jobPriority(forPath: path, modifiedAt: modified, now: now)
-                    )
+                    ))
+                    if waiting.count == 100 { try saveWaiting() }
                     enqueued += 1
                 }
             }
         }
+        savePlaceholders()
+        try saveWaiting()
         if enqueued > 0 {
             wake()
         }
@@ -242,7 +269,7 @@ public final class IndexingCoordinator: @unchecked Sendable {
             }
             if try identityStore.flagNeedsReindexIfChanged(at: url),
                let fileID: String = try? database.queue.read({ db in
-                   try String.fetchOne(db, sql: "SELECT id FROM files WHERE current_path = ? AND is_deleted = 0 LIMIT 1", arguments: [path])
+                   try String.fetchOne(db, sql: "SELECT id FROM files WHERE current_path = ? AND +is_deleted = 0 LIMIT 1", arguments: [path])
                }) {
                 FilePrivacyStore(database: database).markUnchecked(fileID: fileID)
             }
@@ -269,6 +296,7 @@ public final class IndexingCoordinator: @unchecked Sendable {
             }
             // Crash recovery first: anything claimed-but-unfinished requeues.
             _ = try? self.jobQueue.requeueInterruptedJobs()
+            var lastProgressAt = Date.distantPast
             while !Task.isCancelled {
                 let throttle = self.throttleProbe.evaluate()
                 if throttle.shouldPauseIndexing {
@@ -282,7 +310,11 @@ public final class IndexingCoordinator: @unchecked Sendable {
                         await self.waitForWorkOrTimeout(nanoseconds: 60_000_000_000)
                         continue
                     }
-                    await self.emitProgress(pauseReason: nil)
+                    // Counting the queue for every file is slow, so report at most once a second.
+                    if Date().timeIntervalSince(lastProgressAt) >= 1 {
+                        lastProgressAt = Date()
+                        await self.emitProgress(pauseReason: nil)
+                    }
                     do {
                         try await self.execute(job)
                         try self.jobQueue.complete(job.id)
@@ -312,9 +344,10 @@ public final class IndexingCoordinator: @unchecked Sendable {
         }
         if job.type == .indexFile, let path = job.payload["path"] {
             // Default chain step: identify, then extraction picks it up. The payload
-            // gains the stable fileID so later steps never re-stat identity.
+            // gains the stable fileID so later steps never re-stat identity. The index job is
+            // already unique, so this skips the check that reads the whole queue.
             let record = try identityStore.registerFile(at: URL(fileURLWithPath: path))
-            _ = try jobQueue.enqueueUnique(type: .extractAndChunk, payload: ["fileID": record.id, "path": path], priority: job.priority)
+            _ = try jobQueue.enqueue(type: .extractAndChunk, payload: ["fileID": record.id, "path": path], priority: job.priority)
         }
         if job.type == .removeFile, let fileID = job.payload["fileID"] {
             // Chunk rows cascade through the foreign key, so content and name

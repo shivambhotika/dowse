@@ -56,6 +56,22 @@ struct LibraryBrowserView: View {
         var isAvailable: Bool = true
     }
 
+    private func viewModeButton(_ mode: ViewMode, icon: String, name: String) -> some View {
+        let active = viewMode == mode
+        return Button { viewMode = mode } label: {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .medium))
+                .frame(width: 26, height: 20)
+                .foregroundStyle(active ? DesignSystem.accentText : .secondary)
+                .background(active ? DesignSystem.ore.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(name)
+        .accessibilityLabel(name)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             // Header
@@ -143,13 +159,13 @@ struct LibraryBrowserView: View {
                 TextField("Search text, filename…", text: $searchText)
                     .textFieldStyle(.roundedBorder)
                     .frame(minWidth: 140, maxWidth: 240)
-                Picker("View", selection: $viewMode) {
-                    Image(systemName: "square.grid.2x2").tag(ViewMode.grid)
-                    Image(systemName: "list.bullet").tag(ViewMode.list)
+                // A system segmented control always uses the Mac's own accent colour, often blue.
+                HStack(spacing: 2) {
+                    viewModeButton(.grid, icon: "square.grid.2x2", name: "Grid")
+                    viewModeButton(.list, icon: "list.bullet", name: "List")
                 }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
+                .padding(2)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
             .padding(.horizontal, 20)
             .padding(.top, 12)
@@ -183,7 +199,6 @@ struct LibraryBrowserView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    Divider().frame(height: 18)
                     ForEach(collections) { col in
                         let active = selectedCollectionID == col.id
                         Button {
@@ -245,6 +260,13 @@ struct LibraryBrowserView: View {
                 .padding(.horizontal, 20)
                 .padding(.bottom, 10)
             }
+            // Fades at the edge, so a small window shows there is more to scroll to.
+            .mask {
+                HStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: 28)
+                }
+            }
             .alert("New Collection", isPresented: $showingNewCollection) {
                 TextField("Collection name", text: $newCollectionName)
                 Button("Create") {
@@ -285,13 +307,14 @@ struct LibraryBrowserView: View {
 
             Divider().overlay(DesignSystem.hairline)
 
-            HSplitView {
+            // The preview stays narrow so the files keep at least two columns.
+            ListAndDetail(share: 0.36, limits: 260...420, list: {
                 Group {
                     if items.isEmpty {
                         emptyState
                     } else if viewMode == .grid {
                         ScrollView {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 156, maximum: 220), spacing: 12)], spacing: 12) {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 146, maximum: 220), spacing: 12)], spacing: 12) {
                                 ForEach(items) { item in
                                     VStack(spacing: 4) {
                                         LibraryCardView(item: item, isSelected: selectedItem?.id == item.id)
@@ -463,9 +486,7 @@ struct LibraryBrowserView: View {
                         }
                     }
                 }
-                .frame(minWidth: 340, maxWidth: .infinity)
-
-                if let selected = selectedItem {
+            }, detail: selectedItem.map { selected in
                     VStack(spacing: 0) {
                         SplitPreviewView(
                             path: selected.path,
@@ -486,11 +507,7 @@ struct LibraryBrowserView: View {
                             .padding(8)
                         }
                     }
-                    .frame(minWidth: 280, maxWidth: .infinity)
-                }
-            }
-            // Stops the split view's own minimum from pushing the header past the window edge.
-            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+            })
         }
         .background(DesignSystem.canvas)
         .onAppear {
@@ -699,12 +716,12 @@ struct LibraryBrowserView: View {
                         for path in paths {
                             let url = URL(fileURLWithPath: path)
                             if let fid = try? state.database.queue.read({ db in
-                                try String.fetchOne(db, sql: "SELECT id FROM files WHERE current_path = ? AND is_deleted = 0 LIMIT 1", arguments: [path])
+                                try String.fetchOne(db, sql: "SELECT id FROM files WHERE current_path = ? AND +is_deleted = 0 LIMIT 1", arguments: [path])
                             }) {
                                 state.addToShelf(fileID: fid)
                             } else if state.indexSingleFile(url: url),
                                       let newID = try? state.database.queue.read({ db in
-                                          try String.fetchOne(db, sql: "SELECT id FROM files WHERE current_path = ? AND is_deleted = 0 LIMIT 1", arguments: [path])
+                                          try String.fetchOne(db, sql: "SELECT id FROM files WHERE current_path = ? AND +is_deleted = 0 LIMIT 1", arguments: [path])
                                       }) {
                                 state.addToShelf(fileID: newID)
                             }
@@ -719,14 +736,14 @@ struct LibraryBrowserView: View {
                     Task { @MainActor in
                         let path = url.standardizedFileURL.path
                         let foundID = try? state.database.queue.read { db in
-                            try String.fetchOne(db, sql: "SELECT id FROM files WHERE current_path = ? AND is_deleted = 0 LIMIT 1", arguments: [path])
+                            try String.fetchOne(db, sql: "SELECT id FROM files WHERE current_path = ? AND +is_deleted = 0 LIMIT 1", arguments: [path])
                         }
                         if let fid = foundID {
                             state.addToShelf(fileID: fid)
                             shelfItems = FileShelfStore(database: state.database).resolvedItems()
                         } else if state.indexSingleFile(url: url),
                                   let newID = try? state.database.queue.read({ db in
-                                      try String.fetchOne(db, sql: "SELECT id FROM files WHERE current_path = ? AND is_deleted = 0 LIMIT 1", arguments: [path])
+                                      try String.fetchOne(db, sql: "SELECT id FROM files WHERE current_path = ? AND +is_deleted = 0 LIMIT 1", arguments: [path])
                                   }) {
                             state.addToShelf(fileID: newID)
                             shelfItems = FileShelfStore(database: state.database).resolvedItems()
@@ -892,12 +909,11 @@ private struct LibraryCardView: View {
                     .fill(Color.primary.opacity(0.04))
                     .frame(height: 108)
                 if let thumbnail {
-                    Image(nsImage: thumbnail)
-                        .resizable()
-                        .scaledToFill()
-                        // Documents start at the top; a centred crop shows blank paper.
-                        .frame(height: 108, alignment: .top)
-                        .clipped()
+                    // Drawn over a clear shape: a wide picture must not make its card wider.
+                    // Documents start at the top; a centred crop shows blank paper.
+                    Color.clear
+                        .frame(height: 108)
+                        .overlay(alignment: .top) { Image(nsImage: thumbnail).resizable().scaledToFill() }
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 } else if let preview = item.previewText, !preview.isEmpty, ["md", "txt", "swift", "py", "json"].contains(item.ext) {
                     Text(preview)

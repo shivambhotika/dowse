@@ -111,6 +111,7 @@ enum FixtureCapture {
                 case "hold-ask":
                     DowseMainWindow(state: state, selection: .search,
                                     searchPage: SearchPageView(state: state, query: "What is the monthly rent for the lease?", askNow: true))
+                case "hold-coming-up": DowseMainWindow(state: state, selection: .comingUp)
                 case "hold-library": DowseMainWindow(state: state, selection: .library)
                 default: DowseMainWindow(state: state)
                 }
@@ -208,7 +209,9 @@ enum FixtureCapture {
                 ("search-answer", AnyView(SearchPageView(state: fixture.state, query: "What is the monthly rent for the lease?", askNow: true)), NSSize(width: 860, height: 640)),
                 ("search-empty", AnyView(SearchPageView(state: fixture.state, query: "zebra crossing permit")), NSSize(width: 860, height: 640)),
                 ("cleanup-files", AnyView(LiveCleanupView(state: fixture.state, openGroup: .duplicates)), NSSize(width: 860, height: 640)),
-                ("home-small", AnyView(DowseMainWindow(state: fixture.state, selection: .home)), NSSize(width: 900, height: 560))
+                ("home-small", AnyView(DowseMainWindow(state: fixture.state, selection: .home)), NSSize(width: 900, height: 560)),
+                ("coming-up-small", AnyView(DowseMainWindow(state: fixture.state, selection: .comingUp)), NSSize(width: 900, height: 560)),
+                ("library-small", AnyView(DowseMainWindow(state: fixture.state, selection: .library)), NSSize(width: 900, height: 560))
             ]
             for (name, view, size) in extras {
                 try await captureWindow(rootView: view.frame(width: size.width, height: size.height), size: size,

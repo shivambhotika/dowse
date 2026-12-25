@@ -108,6 +108,36 @@ public final class JobQueue: @unchecked Sendable {
         return try enqueue(type: type, payload: payload, priority: priority)
     }
 
+    /// Paths that already have a waiting or running `indexFile` job.
+    public func livePathsToIndex() throws -> Set<String> {
+        let payloads = try database.queue.read { db in
+            try String.fetchAll(db, sql: "SELECT payload_json FROM jobs WHERE state IN ('queued', 'processing') AND job_type = 'indexFile'")
+        }
+        let decoder = JSONDecoder()
+        return Set(payloads.compactMap { (try? decoder.decode([String: String].self, from: Data($0.utf8)))?["path"] })
+    }
+
+    /// Adds many jobs in transactions of 100. The caller makes sure they are not already queued:
+    /// `enqueueUnique` reads the whole queue for each job, which is too slow for a full scan.
+    public func enqueueAll(type: JobType, _ jobs: [(payload: [String: String], priority: Int)]) throws {
+        let encoder = JSONEncoder()
+        var start = 0
+        while start < jobs.count {
+            let batch = jobs[start..<min(start + 100, jobs.count)]
+            let now = Date().timeIntervalSince1970
+            try database.write { db in
+                for job in batch {
+                    let payloadJSON = String(data: try encoder.encode(job.payload), encoding: .utf8) ?? "{}"
+                    try db.execute(literal: """
+                        INSERT INTO jobs (id, job_type, payload_json, priority, state, retry_count, scheduled_at, updated_at)
+                        VALUES (\(UUID().uuidString), \(type.rawValue), \(payloadJSON), \(job.priority), 'queued', 0, \(now), \(now))
+                        """)
+                }
+            }
+            start += batch.count
+        }
+    }
+
     /// Claims the highest-priority queued job atomically. Returns nil when empty.
     public func claim() throws -> Job? {
         try database.write { db in

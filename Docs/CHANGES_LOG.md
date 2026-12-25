@@ -5,6 +5,26 @@ Living log of code changes, commits, verification results, and open items.
 
 Folders, branches, open work and the release state are in [AGENTS.md](../AGENTS.md), sections 0 and 10.
 
+## Version 1.1.1 (`v1.1`)
+
+Mac only. Fixes what the owner saw in 1.1.0 on a library of 114,600 files: a slow app, a sidebar pushed off the window, and wrong dates. No database change.
+
+**Speed**
+- `FileIdentityStore.registerFiles` read every row of `files` for each single file. Up to 1,000 files are now looked up by index.
+- SQLite chose the index on `is_deleted` for path and inode lookups, which matches every file. Those lookups now say `+is_deleted = 0`. **Keep the plus sign.** Check new lookups with `EXPLAIN QUERY PLAN`.
+- `BrainDatabase.queue` is a `DatabasePool` for the real database, so screens read while background work writes. Tests in memory still use a `DatabaseQueue`.
+- `scanRoots` skips files that were already read and did not change, and queues the rest 100 at a time.
+- The date scan no longer counts the whole library for every 100 files. Its patterns are built once.
+- Screens refresh their file count every 10 seconds while indexing, not every 2.
+
+**Coming Up**
+- Dates come only from papers, letters, sheets and pictures (`DatedFactSource`). Code, Markdown, software projects and tool folders are left out, and old dates from them are cleared.
+
+**Look**
+- `ListAndDetail` replaces `HSplitView` on Coming Up, Search and Library. `HSplitView` inside `NavigationSplitView` pushed the sidebar left. The line between the two sides can no longer be dragged.
+- Library shows two or three columns, wide pictures stay inside their cards, and DMG and MP4 files show their own type.
+- Do not put a wrapping `Layout` in the main window: its smallest size is very tall, and it broke the window in a test.
+
 ## Version 1.1.0 (`v1.1`), released 2026-12-26
 
 Mac only. Adds Intel Macs. The phone apps stay at 1.0.0. No database change.
