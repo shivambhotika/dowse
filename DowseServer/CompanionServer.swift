@@ -101,7 +101,7 @@ final class CompanionServer: @unchecked Sendable {
                 }
                 self.emitJSON(info)
                 self.startNetworkMonitor()
-                // Clean up stale partial uploads and import legacy uploads.json once.
+                // Clean up stale partial uploads and unfinished DB reservations, and import legacy uploads.json once.
                 let support = self.supportDir
                 let db = self.database
                 Task.detached(priority: .utility) {
@@ -110,6 +110,7 @@ final class CompanionServer: @unchecked Sendable {
                             try? FileManager.default.removeItem(at: url)
                         }
                     }
+                    ReceivedItemStore(database: db).cleanupPending()
                     let legacyURL = support.appendingPathComponent("uploads.json")
                     if let data = try? Data(contentsOf: legacyURL),
                        let entries = try? JSONDecoder().decode([String: String].self, from: data) {
@@ -488,7 +489,7 @@ final class CompanionServer: @unchecked Sendable {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let safeName = cleaned.isEmpty ? "shared-file.bin" : String(cleaned.prefix(120))
             let receivedStore = ReceivedItemStore(database: database)
-            if let existing = receivedStore.existing(uploadID: uploadID) {
+            if let existing = receivedStore.existingCompleted(uploadID: uploadID) {
                 sendJSON(connection, object: ["ok": true, "id": uploadID, "fileName": existing.fileName, "duplicate": true])
                 return
             }
@@ -504,6 +505,8 @@ final class CompanionServer: @unchecked Sendable {
             }
             let phoneName = req.headers["x-dowse-device-name"]
             let phoneID = req.headers["x-dowse-device-id"]
+            var didReservePending = false
+            var movedURL: URL?
             do {
                 try FileManager.default.createDirectory(at: inboxDir, withIntermediateDirectories: true)
                 var destURL = inboxDir.appendingPathComponent(safeName)
@@ -514,22 +517,28 @@ final class CompanionServer: @unchecked Sendable {
                     let uniqueName = ext.isEmpty ? "\(stem)-\(suffix)" : "\(stem)-\(suffix).\(ext)"
                     destURL = inboxDir.appendingPathComponent(uniqueName)
                 }
-                let inserted = receivedStore.record(
+                let reserved = receivedStore.beginPending(
                     uploadID: uploadID,
                     fileName: destURL.lastPathComponent,
                     phoneID: phoneID,
                     phoneName: phoneName,
                     byteSize: Int64(req.body.count)
                 )
-                if !inserted {
-                    let existing = receivedStore.existing(uploadID: uploadID)
-                    sendJSON(connection, object: ["ok": true, "id": uploadID, "fileName": existing?.fileName ?? destURL.lastPathComponent, "duplicate": true])
+                if !reserved {
+                    if let existing = receivedStore.existingCompleted(uploadID: uploadID) {
+                        sendJSON(connection, object: ["ok": true, "id": uploadID, "fileName": existing.fileName, "duplicate": true])
+                    } else {
+                        sendJSON(connection, status: "409 Conflict", object: ["error": "This upload is already in progress. Please retry in a moment."])
+                    }
                     return
                 }
+                didReservePending = true
                 let tempURL = supportDir.appendingPathComponent("upload-\(UUID().uuidString).tmp")
                 try req.body.write(to: tempURL, options: .atomic)
                 defer { try? FileManager.default.removeItem(at: tempURL) }
                 try FileManager.default.moveItem(at: tempURL, to: destURL)
+                movedURL = destURL
+                receivedStore.markComplete(uploadID: uploadID, fileName: destURL.lastPathComponent, byteSize: Int64(req.body.count))
                 sendJSON(connection, object: ["ok": true, "id": uploadID, "fileName": destURL.lastPathComponent, "duplicate": false])
                 emitJSON([
                     "event": "item_received",
@@ -552,6 +561,8 @@ final class CompanionServer: @unchecked Sendable {
                     }
                 }
             } catch {
+                if let movedURL { try? FileManager.default.removeItem(at: movedURL) }
+                if didReservePending { receivedStore.removePending(uploadID: uploadID) }
                 sendJSON(connection, status: "500 Internal Server Error", object: ["error": error.localizedDescription])
             }
 
@@ -564,6 +575,11 @@ final class CompanionServer: @unchecked Sendable {
             let urlStr = (obj["url"] as? String) ?? ""
             let noteText = (obj["text"] as? String) ?? ""
             let captureID = ((obj["id"] as? String) ?? UUID().uuidString).filter { $0.isLetter || $0.isNumber || $0 == "-" }
+            let receivedStore = ReceivedItemStore(database: database)
+            if let existing = receivedStore.existingCompleted(uploadID: captureID) {
+                sendJSON(connection, object: ["ok": true, "fileName": existing.fileName, "id": captureID, "duplicate": true])
+                return
+            }
             let safeStem = rawTitle
                 .replacingOccurrences(of: "/", with: "-")
                 .replacingOccurrences(of: ":", with: "-")
@@ -572,28 +588,47 @@ final class CompanionServer: @unchecked Sendable {
             let fileName = "\(safeStem.isEmpty ? "Clip" : String(safeStem))-\(captureID.prefix(8)).md"
             let phoneName = (obj["phoneName"] as? String) ?? req.headers["x-dowse-device-name"]
             let phoneID = (obj["phoneID"] as? String) ?? req.headers["x-dowse-device-id"]
+            var didReservePending = false
+            var movedURL: URL?
             do {
                 try FileManager.default.createDirectory(at: inboxDir, withIntermediateDirectories: true)
-                let fileURL = inboxDir.appendingPathComponent(fileName)
-                if !FileManager.default.fileExists(atPath: fileURL.path) {
-                    let markdown = """
-                    # \(rawTitle)
-
-                    \(urlStr.isEmpty ? "" : "Source: \(urlStr)\n")Captured: \(ISO8601DateFormatter().string(from: Date()))
-
-                    \(noteText)
-                    """
-                    try Data(markdown.utf8).write(to: fileURL, options: .atomic)
-                }
-                let size = Int64((try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? Int64) ?? 0)
-                ReceivedItemStore(database: database).record(
+                let reserved = receivedStore.beginPending(
                     uploadID: captureID,
                     fileName: fileName,
                     phoneID: phoneID,
                     phoneName: phoneName,
-                    byteSize: size
+                    byteSize: 0
                 )
-                sendJSON(connection, object: ["ok": true, "fileName": fileName, "id": captureID])
+                if !reserved {
+                    if let existing = receivedStore.existingCompleted(uploadID: captureID) {
+                        sendJSON(connection, object: ["ok": true, "fileName": existing.fileName, "id": captureID, "duplicate": true])
+                    } else {
+                        sendJSON(connection, status: "409 Conflict", object: ["error": "This capture is already in progress."])
+                    }
+                    return
+                }
+                didReservePending = true
+                let fileURL = inboxDir.appendingPathComponent(fileName)
+                let markdown = """
+                # \(rawTitle)
+
+                \(urlStr.isEmpty ? "" : "Source: \(urlStr)\n")Captured: \(ISO8601DateFormatter().string(from: Date()))
+
+                \(noteText)
+                """
+                let data = Data(markdown.utf8)
+                let tempURL = supportDir.appendingPathComponent("upload-\(UUID().uuidString).tmp")
+                try data.write(to: tempURL, options: .atomic)
+                defer { try? FileManager.default.removeItem(at: tempURL) }
+                if FileManager.default.fileExists(atPath: fileURL.path) {
+                    try? FileManager.default.removeItem(at: tempURL)
+                } else {
+                    try FileManager.default.moveItem(at: tempURL, to: fileURL)
+                    movedURL = fileURL
+                }
+                let size = Int64(data.count)
+                receivedStore.markComplete(uploadID: captureID, fileName: fileName, byteSize: size)
+                sendJSON(connection, object: ["ok": true, "fileName": fileName, "id": captureID, "duplicate": false])
                 emitJSON([
                     "event": "item_received",
                     "id": captureID,
@@ -614,6 +649,8 @@ final class CompanionServer: @unchecked Sendable {
                     }
                 }
             } catch {
+                if let movedURL { try? FileManager.default.removeItem(at: movedURL) }
+                if didReservePending { receivedStore.removePending(uploadID: captureID) }
                 sendJSON(connection, status: "500 Internal Server Error", object: ["error": error.localizedDescription])
             }
 

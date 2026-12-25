@@ -60,10 +60,13 @@ public final class ExtractionPipeline: @unchecked Sendable {
 
         // 2b. Remove secret values (private keys, tokens, labeled passwords, recovery codes)
         // BEFORE chunking, so values never enter chunks, FTS, embeddings, dates, or answers.
+        // Run on the whole joined text when safe, or per segment, tracking uncertain matches.
         var foundSecret = false
+        var uncertainSecret = false
         segments = segments.map { seg in
             let res = SecretRedactor.redact(text: seg.text, fileExtension: ext)
             if res.foundSecret { foundSecret = true }
+            if res.classification == .uncertain { uncertainSecret = true }
             return TextSegment(
                 text: res.text,
                 pageNumber: seg.pageNumber,
@@ -113,19 +116,26 @@ public final class ExtractionPipeline: @unchecked Sendable {
                 NotificationCenter.default.post(name: Notification.Name("dowse.datesUpdated"), object: nil)
             }
             // Update file_privacy for every extracted file (preserving any user_override).
-            let combinedText = chunks.prefix(8).map(\.text).joined(separator: "\n")
+            // B4/B6: Check full text signs; if a text-bearing file has no text yet, keep it private.
+            let combinedText = chunks.map(\.text).joined(separator: "\n")
             let docCategory: String = (try? await database.queue.read { db in
                 try String.fetchOne(db, sql: "SELECT category FROM file_entities WHERE file_id = ? AND entity_type = 'doc_type' LIMIT 1", arguments: [fileID])
             }) ?? "other"
-            FilePrivacyStore(database: database).updateFile(
-                fileID: fileID,
-                fileName: url.lastPathComponent,
-                path: url.path,
-                ext: ext,
-                category: docCategory,
-                text: combinedText,
-                foundSecret: foundSecret
-            )
+            let lowerExt = ext.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            if chunks.isEmpty && FilePrivacy.textBearingExtensions.contains(lowerExt) {
+                FilePrivacyStore(database: database).markUnchecked(fileID: fileID)
+            } else {
+                FilePrivacyStore(database: database).updateFile(
+                    fileID: fileID,
+                    fileName: url.lastPathComponent,
+                    path: url.path,
+                    ext: ext,
+                    category: docCategory,
+                    text: combinedText,
+                    foundSecret: foundSecret,
+                    uncertainSecret: uncertainSecret
+                )
+            }
         }
     }
 

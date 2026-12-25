@@ -532,6 +532,21 @@ public final class FileIdentityStore: @unchecked Sendable {
             ]
         }
         try db.execute(sql: sql, arguments: arguments)
+        // B5: Any file whose content changed (needs_reindex = true) must reset file_privacy
+        // to unchecked inside this exact same write transaction so AI tools cannot read stale text.
+        let now = Date().timeIntervalSince1970
+        for record in records where record.needsReindex {
+            try db.execute(sql: """
+                INSERT INTO file_privacy (file_id, is_private, reason, rules_version, had_redacted_secret, updated_at)
+                VALUES (?, 1, 'unchecked', 0, 0, ?)
+                ON CONFLICT(file_id) DO UPDATE SET
+                    is_private = 1,
+                    reason = 'unchecked',
+                    rules_version = 0,
+                    had_redacted_secret = 0,
+                    updated_at = excluded.updated_at
+                """, arguments: [record.id, now])
+        }
     }
 
     private func save(_ record: FileRecord, in db: Database) throws {
@@ -563,6 +578,19 @@ public final class FileIdentityStore: @unchecked Sendable {
                 bookmark_data = COALESCE(files.bookmark_data, excluded.bookmark_data),
                 needs_reindex = excluded.needs_reindex
             """)
+        if record.needsReindex {
+            let now = Date().timeIntervalSince1970
+            try db.execute(sql: """
+                INSERT INTO file_privacy (file_id, is_private, reason, rules_version, had_redacted_secret, updated_at)
+                VALUES (?, 1, 'unchecked', 0, 0, ?)
+                ON CONFLICT(file_id) DO UPDATE SET
+                    is_private = 1,
+                    reason = 'unchecked',
+                    rules_version = 0,
+                    had_redacted_secret = 0,
+                    updated_at = excluded.updated_at
+                """, arguments: [record.id, now])
+        }
     }
 
     private func upsertVolume(uuid: String, label: String?, isMounted: Bool) throws {

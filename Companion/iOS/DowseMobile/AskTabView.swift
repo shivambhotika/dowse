@@ -121,11 +121,28 @@ struct AskTabView: View {
                 .font(.headline)
                 .foregroundStyle(.secondary)
             if let sentences = turn.response.sentences, !sentences.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(sentences.enumerated()), id: \.offset) { _, s in
-                        Text(citedText(sentence: s))
+                let isRedacted = sentences.contains { $0.text.contains("••••") }
+                if isRedacted {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Dowse doesn't keep passwords. Open the file to see it.")
                             .font(.body)
                             .foregroundStyle(.primary)
+                        if let first = turn.response.sources?.first, let fid = first.fileID, !fid.isEmpty {
+                            Button("Open File") {
+                                openItem(fileID: fid, fileName: first.fileName, pageNumber: first.pageNumber)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(MobileTheme.oreFill)
+                            .foregroundStyle(Color(red: 0.1, green: 0.08, blue: 0.03))
+                        }
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(sentences.enumerated()), id: \.offset) { _, s in
+                            Text(citedText(sentence: s))
+                                .font(.body)
+                                .foregroundStyle(.primary)
+                        }
                     }
                 }
             } else {

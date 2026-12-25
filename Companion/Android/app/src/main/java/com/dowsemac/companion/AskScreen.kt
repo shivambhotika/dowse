@@ -65,7 +65,19 @@ fun AskScreen(
                 items(vm.askHistory) { turn ->
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(turn.question, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(turn.answer.text, style = MaterialTheme.typography.bodyLarge)
+                        if (turn.answer.text.contains("••••")) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Dowse doesn't keep passwords. Open the file to see it.", style = MaterialTheme.typography.bodyLarge)
+                                val firstSource = turn.answer.sources.firstOrNull { it.fileID.isNotBlank() }
+                                if (firstSource != null) {
+                                    Button(onClick = { files.open(firstSource.fileID, firstSource.fileName) }) {
+                                        Text("Open File")
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(turn.answer.text, style = MaterialTheme.typography.bodyLarge)
+                        }
                         if (turn.answer.sources.isNotEmpty()) {
                             Text("Sources", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             turn.answer.sources.forEach { src ->

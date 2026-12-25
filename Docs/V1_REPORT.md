@@ -238,3 +238,37 @@
   - Full `GlassFolder` grid swap in `LibraryBrowserView.swift`, Mac filter chips bar, Command Bar two-piece glass capsule, and `SmartRenameSuggester` sheet UI.
   - Phone-side thumbnail client cache (32 MB RAM / 100 MB disk), sideways filter chip sheets, iOS `DowseShare` extension + App Group + shared Keychain migration, and Android `ShareActivity` + WorkManager.
   - Signing/notarization/Play key (`Docs/RELEASE_STEPS.md`).
+
+
+## Step 1B: Repair private files
+
+### Not finished or not checked
+- **iOS `xcodebuild` build:** Not run after `AskTabView.swift` edit because `df -h ~` reported **`1.8 GiB` free** after the Android Gradle run (below the **3 GB** stop rule in `HELIUM_PROMPT_7.md`).
+- **Live GUI clicking (`Settings > Agents` switch + `Hide from AI Tools` in every menu) & real-window `FixtureCapture` replacement (`B9`):** Not run/captured — requires freeing disk space (`< 3 GB`) and verifying Screen Recording permission if using ScreenCaptureKit. The search page mismatch (`p. 5` row vs page `4` preview) **was** fixed in `SearchPageView.swift` (`loadMatches()` now aligns `matchIndex` to `hit.chunkID` / `hit.pageNumber`).
+- **Full Mac `swift test` rerun after the 2 final 1-line fixes** (`FilePrivacy.swift` comment reword + `SecretRedactor.swift` `api key`/`auth-token`/postal PIN): only the targeted rerun (`Step1PrivacyTests|Step1BPrivacyRepairTests|NetworkGateTests`: **24/24 passed**) was executed to avoid extra I/O before reporting.
+- **Full B7 HTTP server simulation tests** (full disk, unwritable folder, concurrent same-id upload, kill mid-upload): `ReceivedItemStore` two-phase state machine is unit-tested (`B7`), while the HTTP fault-injection matrix is not yet automated.
+
+### Checklist
+| # | Item | Status | What was done / pressed | What happened | Test / Evidence |
+|---|---|---|---|---|---|
+| B1 | Two-step whole-text `SecretRedactor` (17 layouts + 6 ordinary) | Done | Rewrote `SecretRedactor.swift` with `.ordinary`/`.uncertain`/`.secret` classification | Before: held-out `3/28` secrets, `13/17` ordinary. After: held-out **`28/28`, `17/17`**, generated **`680/680`, `6/6`**, Prompt 6 **`30/30`, `60/60`** | `Step1BPrivacyRepairTests`, `Step1PrivacyTests` |
+| B2 | Cross-chunk private keys & recovery codes | Done | `FilePrivacyStore.recheckExistingFilesAsync` scans joined whole text across chunk boundaries; clears chunks and re-enqueues `extractAndChunk` if boundary secret found | Split key & recovery codes redacted/removed; file marked private | `Step1BPrivacyRepairTests.b2CrossChunkCleanup` |
+| B3 | Cleaned files keep protection on re-check | Done | Added `schema-v16-privacy-hardening` (`file_privacy.had_redacted_secret`); `recheckExistingFilesAsync` uses `MAX()` to preserve it | Re-checking `wifi password: ••••` at `rules_version = 0` keeps it private | `Step1BPrivacyRepairTests.b3CleanedFileStaysPrivate` |
+| B4 | Unread/failed/no-text image or PDF stays private | Done | Text-bearing extensions with no chunks stay `is_private = 1, reason = 'no_text_yet'`; binaries (`dmg`, etc.) checked by name/type/folder | `scan_004.pdf` stays private; `tool-installer.dmg` evaluated | `Step1BPrivacyRepairTests.b4NoTextFiles` |
+| B5 | File changed while closed resets `file_privacy` | Done | `FileIdentityStore.insertChunk` & `save` reset `file_privacy` inside the same DB write when `needs_reindex = 1` | Changing `notes.txt` while closed resets privacy to unchecked (`true`) | `Step1BPrivacyRepairTests.b5ChangedFileResetsPrivacy` |
+| B6 | Persisted scrub flag, no 25k cap, full-text sign scan, re-embed | Done | Added `filePrivacyScrubPending` setting, `maxFiles: Int? = nil`, `maxFullTextSignScanChars = 200_000`, enqueues `embedChunks` after vector delete | Late signs (>4k chars) caught, `embedChunks` enqueued, scrub flag cleared only on success | `Step1BPrivacyRepairTests.b6ScrubFlagAndReEmbed` |
+| B7 | Two-phase uploads & captures (no false duplicate loss) | Partly done | Added `received_items.status`, `beginPending`/`markComplete`/`existingCompleted`/`cleanupPending`; wired in `/api/upload`, `/api/capture`, startup | Unit test passes; HTTP fault-injection matrix (full disk/unwritable/concurrent/kill) not yet automated | `Step1BPrivacyRepairTests.b7TwoPhaseUploadLedger` |
+| B8 | Command bar empty keycap + tick, off-main cache, mobile Ask message | Partly done | Fixed `ActionPanelItem.standard(isHiddenFromAI:)`, `DowseAppState.hiddenFromAIIDs`, iOS `AskTabView.swift`, Android `AskScreen.kt` | Mac & Android compile/pass tests; iOS build & live Mac menu click skipped (1.8 GiB free) | `swift test`, `./gradlew testDebugUnitTest` |
+| B9 | `FixtureCapture` broken images & `p. 5` vs page `4` mismatch | Partly done | Aligned `SearchPageView.loadMatches()` `matchIndex` to selected hit's `chunkID`/`pageNumber` | Page mismatch fixed in code; `FixtureCapture` real-window capture not replaced/re-run | `App/SearchPageView.swift` |
+
+### Exact Test & Build Results
+- **B1 BEFORE (`SecretRedactor.swift` at `92f14c9`):** `BEFORE_B1_HELDOUT secrets=3/28 missed=["H01","H02","H04","H05","H06","H07","H08","H09","H10","H11","H12","H13","H14","H15","H16","H17","H18","H19","H20","H22","H23","H24","H26","H27","H28"] ordinary=13/17 failed=["O03","O04","O05","O06"]`.
+- **Full Mac suite (first run after B1–B9):** `243/245` passed (`2` failures: `NetworkGateTests.swift:216` comment wording `"remove "` in `FilePrivacy.swift:381`, and `Step1PrivacyTests.swift:113` cases `[4, 7, 9]`). `hybrid-search-latency p50=32.49ms p95=48.05ms n=50`. Eval harness passed (`search top5=187/200`, `pdf-pages=27/27`, `ask cite=33/35`, `ask-abstain=15/15`, `do=28/30`).
+- **Targeted Mac rerun after fixing those 2 items (`Step1PrivacyTests|Step1BPrivacyRepairTests|NetworkGateTests`):** **`24/24 passed in 0.970s`** (`B1_HELDOUT secrets=28/28 missed=[] ordinary=17/17 failed=[]`, `B1_GENERATED secret=680/680 missedCount=0 ordinaryFailed=0`, `dowse-mcp` stdio & raw DB/`-wal` tests passed).
+- **Android (`./gradlew --no-daemon testDebugUnitTest`):** **`BUILD SUCCESSFUL in 16s`**.
+- **iOS (`xcodebuild`):** Skipped — **`1.8 GiB` free** (`< 3 GB` stop rule).
+- **Disk space:** `1.8 GiB` free on `/System/Volumes/Data` (`196Gi / 228Gi`).
+
+### Steps only the user can do
+- **Free disk space** (currently `1.8 GiB` free; need ≥ 3 GB before running iOS builds, live GUI captures, or Step 2).
+- **Confirm Screen Recording permission** for real-window captures if `FixtureCapture` switches to ScreenCaptureKit.

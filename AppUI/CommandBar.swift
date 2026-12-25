@@ -745,19 +745,36 @@ public struct ActionPanelItem: Identifiable, Sendable {
     public let keycap: String?
     public let isDestructive: Bool
     public let isDividerBefore: Bool
+    public let isChecked: Bool
+
+    public init(id: String, title: String, keycap: String?, isDestructive: Bool, isDividerBefore: Bool, isChecked: Bool = false) {
+        self.id = id
+        self.title = title
+        self.keycap = keycap
+        self.isDestructive = isDestructive
+        self.isDividerBefore = isDividerBefore
+        self.isChecked = isChecked
+    }
 
     public static let standard: [ActionPanelItem] = [
         ActionPanelItem(id: "open", title: "Open", keycap: "↵", isDestructive: false, isDividerBefore: false),
         ActionPanelItem(id: "reveal", title: "Show in Finder", keycap: "⌘↵", isDestructive: false, isDividerBefore: false),
         ActionPanelItem(id: "quicklook", title: "Quick Look", keycap: "→", isDestructive: false, isDividerBefore: false),
         ActionPanelItem(id: "copypath", title: "Copy path", keycap: "⌥⌘C", isDestructive: false, isDividerBefore: false),
-        ActionPanelItem(id: "hidefromai", title: "Hide from AI Tools", keycap: "", isDestructive: false, isDividerBefore: true),
+        ActionPanelItem(id: "hidefromai", title: "Hide from AI Tools", keycap: nil, isDestructive: false, isDividerBefore: true),
         ActionPanelItem(id: "ask", title: "Ask about this file", keycap: nil, isDestructive: false, isDividerBefore: false),
         ActionPanelItem(id: "shelf", title: "Add to Shelf", keycap: nil, isDestructive: false, isDividerBefore: false),
         ActionPanelItem(id: "protect", title: "Protect This Folder", keycap: nil, isDestructive: false, isDividerBefore: false),
         ActionPanelItem(id: "move", title: "Move to…", keycap: "⌘M", isDestructive: false, isDividerBefore: true),
         ActionPanelItem(id: "trash", title: "Move to Trash", keycap: "⌘⌫", isDestructive: true, isDividerBefore: false)
     ]
+
+    public static func standard(isHiddenFromAI: Bool) -> [ActionPanelItem] {
+        standard.map { item in
+            guard item.id == "hidefromai" else { return item }
+            return ActionPanelItem(id: item.id, title: item.title, keycap: nil, isDestructive: false, isDividerBefore: item.isDividerBefore, isChecked: isHiddenFromAI)
+        }
+    }
 }
 
 public struct ActionPanelView: View {
@@ -792,11 +809,16 @@ public struct ActionPanelView: View {
                     onSelect(item)
                 } label: {
                     HStack {
+                        if item.isChecked {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.primary)
+                        }
                         Text(item.title)
                             .font(DesignSystem.bodyFont)
                             .foregroundStyle(item.isDestructive ? Color.red : .primary)
                         Spacer()
-                        if let keycap = item.keycap {
+                        if let keycap = item.keycap, !keycap.isEmpty {
                             DesignSystem.Keycap(keycap)
                         }
                     }

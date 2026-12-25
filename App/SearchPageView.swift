@@ -71,6 +71,7 @@ final class SearchPageModel: ObservableObject {
             closeNames = names
             selectedID = hits.contains { $0.fileID == selectedID } ? selectedID : hits.first?.fileID
             isSearching = false
+            state.refreshHiddenFromAI(for: hits.map(\.fileID))
             loadMatches()
         }
     }
@@ -82,12 +83,21 @@ final class SearchPageModel: ObservableObject {
         matches = []
         matchIndex = 0
         guard let selectedID, !trimmed.isEmpty, !trimmed.hasPrefix("?") else { return }
+        let selectedHit = hits.first { $0.fileID == selectedID }
         let unified = state.unifiedSearch
         let text = trimmed
         matchTask = Task {
             let found = await unified.matches(in: selectedID, for: text)
             guard !Task.isCancelled else { return }
             matches = found
+            // B9: Align preview matchIndex with the exact chunk/page shown in the search row.
+            if let hit = selectedHit {
+                if let idx = found.firstIndex(where: { $0.chunkID == hit.chunkID }) {
+                    matchIndex = idx
+                } else if let page = hit.pageNumber, let idx = found.firstIndex(where: { $0.pageNumber == page }) {
+                    matchIndex = idx
+                }
+            }
         }
     }
 

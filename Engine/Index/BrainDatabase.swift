@@ -251,6 +251,11 @@ public final class BrainDatabase: @unchecked Sendable {
                 CREATE INDEX IF NOT EXISTS idx_file_privacy_override ON file_privacy(user_override);
                 """)
         }
+        migrator.registerMigration("schema-v16-privacy-hardening") { db in
+            try db.execute(sql: "ALTER TABLE file_privacy ADD COLUMN had_redacted_secret INTEGER NOT NULL DEFAULT 0;")
+            try db.execute(sql: "ALTER TABLE received_items ADD COLUMN status TEXT NOT NULL DEFAULT 'complete';")
+            try db.execute(sql: "CREATE INDEX IF NOT EXISTS idx_received_items_status ON received_items(status);")
+        }
         try migrator.migrate(queue)
     }
 

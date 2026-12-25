@@ -9,7 +9,7 @@ Living log of code changes, commits, verification results, and open items.
 - **Branch:** `v1` (branched from `new-look` `1b3ab44`, cherry-picked `app-icons` `49af027` → `4df2a8e`)
 - **Progress matrix:** See [Docs/V1_REPORT.md](V1_REPORT.md).
 - **Release steps (user-only):** See [Docs/RELEASE_STEPS.md](RELEASE_STEPS.md).
-- **Free disk space:** ~3.9 GiB (`df -h ~`).
+- **Free disk space:** ~1.8 GiB (`df -h ~`, dropped during Android Gradle run — stopped before iOS build per `< 3 GB` rule).
 
 ## Known Conflicts & Remaining Work
 
@@ -27,7 +27,23 @@ Living log of code changes, commits, verification results, and open items.
 
 ## Commit History on `v1` (Most Recent First)
 
-### Current commit (`v1`) — Cleanup, bug sweep, Library split, R8 release APK check
+### Current commit (`v1`) — Step 1B: Repair private files, two-step SecretRedactor, schema-v16, two-phase uploads
+- Added `schema-v16-privacy-hardening` (`file_privacy.had_redacted_secret`, `received_items.status` + index) in `Engine/Index/BrainDatabase.swift`.
+- Rewrote `Engine/Search/SecretRedactor.swift` as a two-step whole-text detector returning `.ordinary` / `.uncertain` / `.secret` (covers all 17 prompt layouts, compound names, markdown bold/tables, CSV columns, URL `user:pass`, code secret assignments, Diceware passphrases, next-line values, prose `is`/`was`, and Indian postal PIN vs secret PIN).
+  - **Before:** held-out `3/28` secrets, `13/17` ordinary.
+  - **After:** held-out **`28/28` secrets, `17/17` ordinary**; generated **`680/680` secrets, `6/6` ordinary**; Prompt 6 **`30/30` secrets, `60/60` ordinary**.
+- Hardened `Engine/Search/FilePrivacy.swift`, `Engine/Extract/ExtractionPipeline.swift`, and `Engine/Files/FileIdentityStore.swift`: cross-chunk secret scan + re-extraction fallback (B2), persistent `had_redacted_secret` (B3), unread/no-text docs/images/PDFs kept private (B4), `file_privacy` reset in same DB write as `needs_reindex` (B5), persisted `filePrivacyScrubPending` flag, no 25k cap, 200k full-text sign scan limit, re-enqueue `embedChunks` after vector deletion (B6).
+- Hardened `Engine/Search/ReceivedItemStore.swift` & `DowseServer/CompanionServer.swift`: two-phase `pending` → move → `complete` for both `/api/upload` and `/api/capture`, startup `cleanupPending()`, only `complete` returns `"duplicate": true` (B7).
+- Removed empty shortcut keycap & added live checkmark on Command Bar `Hide from AI Tools`; cached `hiddenFromAIIDs` off main thread in `DowseAppState`; added redacted `••••` Open File message on iOS `AskTabView.swift` & Android `AskScreen.kt` (B8).
+- Aligned `SearchPageView.loadMatches()` `matchIndex` with the selected hit's `chunkID`/`pageNumber` so row badge and preview page always agree (B9).
+- Added `Tests/EngineTests/Step1BPrivacyRepairTests.swift` (8/8 passed).
+- **Verified:**
+  - Full Mac suite (prior to 2 tiny regex/comment fixes): `243/245` (`Step1BPrivacyRepairTests` 8/8, `dowse-mcp` & raw-byte tests passed, `hybrid-search-latency p50=32.49ms p95=48.05ms`, eval harness passed).
+  - Targeted rerun after fixes (`Step1PrivacyTests|Step1BPrivacyRepairTests|NetworkGateTests`): **`24/24` passed in 0.970s**.
+  - Android `testDebugUnitTest`: **`BUILD SUCCESSFUL in 16s`**.
+  - iOS build & live GUI window/capture verification skipped due to low disk (`1.8 GiB` free, `< 3 GB` stop rule).
+
+### `92f14c9` — 2026-12-25 (`v1`) — Cleanup, bug sweep, Library split, R8 release APK check
 - Cleared ~`3.9 GB` of stale build caches (`DerivedData`, `~/.cache/dowse-build`, `~/.cache/dowse-ios-*`) → **10 GiB free**.
 - Optimized `AgentDataReader.search` and `ask` to use lightweight SQL `countPrivateMatches(for:)` instead of running duplicate hybrid/passage searches; redacted multi-sentence answers containing `••••`.
 - Extracted `LibraryBrowserView` + `LibraryCardView` into `App/LibraryBrowserView.swift` (`954` lines), shrinking `App/MainWindowViews.swift` from `2,139` to `1,194` lines.

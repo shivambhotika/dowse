@@ -328,14 +328,48 @@ public final class DowseAppState: ObservableObject {
         unifiedSearch.memory.record(query: query, fileID: fileID, action: action)
     }
 
+    /// Cached set of file IDs currently hidden from AI tools (loaded off the main thread).
+    @Published public var hiddenFromAIIDs: Set<String> = []
+
     public func isHiddenFromAI(fileID: String) -> Bool {
-        FilePrivacyStore(database: database).isPrivateForAI(fileID: fileID)
+        hiddenFromAIIDs.contains(fileID)
+    }
+
+    public func refreshHiddenFromAI(for fileIDs: [String]) {
+        guard !fileIDs.isEmpty else { return }
+        let db = self.database
+        Task.detached(priority: .utility) { [weak self] in
+            let store = FilePrivacyStore(database: db)
+            var hidden = Set<String>()
+            for id in fileIDs where store.isPrivateForAI(fileID: id) {
+                hidden.insert(id)
+            }
+            await MainActor.run {
+                guard let self else { return }
+                var next = self.hiddenFromAIIDs
+                for id in fileIDs {
+                    if hidden.contains(id) {
+                        next.insert(id)
+                    } else {
+                        next.remove(id)
+                    }
+                }
+                if self.hiddenFromAIIDs != next {
+                    self.hiddenFromAIIDs = next
+                }
+            }
+        }
     }
 
     public func toggleHideFromAI(fileID: String) {
         let store = FilePrivacyStore(database: database)
-        let hide = !store.isPrivateForAI(fileID: fileID)
+        let hide = !hiddenFromAIIDs.contains(fileID)
         store.setUserOverride(fileID: fileID, isPrivate: hide)
+        if hide {
+            hiddenFromAIIDs.insert(fileID)
+        } else {
+            hiddenFromAIIDs.remove(fileID)
+        }
         showToast(hide ? "Hidden from AI tools" : "Allowed for AI tools")
     }
 

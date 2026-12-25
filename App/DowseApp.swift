@@ -672,7 +672,7 @@ struct CommandBarContainerView: View {
             Button("OK", role: .cancel) { actionError = nil }
         } message: { Text(actionError ?? "") }
         .popover(isPresented: $showingActions, arrowEdge: .bottom) {
-            ActionPanelView(items: ActionPanelItem.standard, filter: "") { item in
+            ActionPanelView(items: ActionPanelItem.standard(isHiddenFromAI: selectedHit.map { state.isHiddenFromAI(fileID: $0.fileID) } ?? false), filter: "") { item in
                 showingActions = false
                 handleAction(item.id)
             }
