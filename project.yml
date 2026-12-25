@@ -54,7 +54,7 @@ targets:
         CFBundleName: Dowse
         CFBundleDisplayName: Dowse
         CFBundleIdentifier: com.dowsemac.Dowse
-        CFBundleShortVersionString: "1.0.0"
+        CFBundleShortVersionString: "1.1.0"
         CFBundleVersion: "10"
         LSMinimumSystemVersion: "15.0"
         LSUIElement: false

@@ -68,16 +68,12 @@ struct B7UploadFaultTests {
         }
     }
 
+    /// The server built next to this test bundle, so an Intel run always tests the Intel server.
     private func findBuiltServerBinary() -> URL? {
-        let here = URL(fileURLWithPath: #filePath)
-        let repoRoot = here.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let candidates = [
-            URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".cache/dowse-11-arm64/debug/dowse-server"),
-            URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".cache/dowse-11-x86_64/debug/dowse-server"),
-            repoRoot.appendingPathComponent(".build/debug/dowse-server"),
-            URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".cache/dowse-newlook/debug/dowse-server")
-        ]
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
+        let server = Bundle(for: TrustSelfSignedDelegate.self).bundleURL
+            .deletingLastPathComponent()
+            .appendingPathComponent("dowse-server")
+        return FileManager.default.isExecutableFile(atPath: server.path) ? server : nil
     }
 
     private func pairAndToken(session: URLSession, port: Int, code: String) async throws -> String {
