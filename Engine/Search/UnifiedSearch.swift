@@ -52,7 +52,7 @@ public struct UnifiedSearch: Sendable {
             self.ext = ext
             self.byteSize = byteSize
             self.modifiedAt = modifiedAt
-            self.snippet = snippet
+            self.snippet = ImageDetails.readable(snippet)
             self.pageNumber = pageNumber
             self.lineStart = lineStart
             self.mediaTimestampMs = mediaTimestampMs

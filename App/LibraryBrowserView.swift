@@ -804,9 +804,9 @@ struct LibraryBrowserView: View {
     }
 
     private func copyIndexedText(for file: LibraryItem) {
-        let chunks = (try? state.database.queue.read { db in
+        let chunks = ((try? state.database.queue.read { db in
             try String.fetchAll(db, sql: "SELECT text_content FROM chunks WHERE file_id = ? ORDER BY chunk_index", arguments: [file.id])
-        }) ?? []
+        }) ?? []).map(ImageDetails.readable).filter { !$0.isEmpty }
         guard !chunks.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(chunks.joined(separator: "\n\n"), forType: .string)

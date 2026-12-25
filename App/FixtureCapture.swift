@@ -94,7 +94,8 @@ enum FixtureCapture {
             try fixture.seed()
 
             // "hold" keeps the real window open on the made-up files, for clicking through by hand.
-            if configuration.screen == "hold" {
+            // "hold-search", "hold-ask" and "hold-library" open it on that page, for pictures.
+            if configuration.screen.hasPrefix("hold") {
                 try state.database.setSetting("1", forKey: "hasCompletedFirstRun")
                 try await fixture.seedDocuments()
                 NSApp.appearance = NSAppearance(named: configuration.appearance)
@@ -104,12 +105,23 @@ enum FixtureCapture {
                 window.titleVisibility = .hidden
                 window.titlebarAppearsTransparent = true
                 window.isReleasedWhenClosed = false
-                window.contentViewController = NSHostingController(rootView: DowseMainWindow(state: state))
+                let page: DowseMainWindow = switch configuration.screen {
+                case "hold-search":
+                    DowseMainWindow(state: state, selection: .search, searchPage: SearchPageView(state: state, query: "lease renewal"))
+                case "hold-ask":
+                    DowseMainWindow(state: state, selection: .search,
+                                    searchPage: SearchPageView(state: state, query: "What is the monthly rent for the lease?", askNow: true))
+                case "hold-library": DowseMainWindow(state: state, selection: .library)
+                default: DowseMainWindow(state: state)
+                }
+                window.contentViewController = NSHostingController(rootView: page)
                 window.setContentSize(NSSize(width: 1120, height: 740))
                 window.center()
                 heldWindow = window
                 NSApp.unhide(nil)
                 window.orderFrontRegardless()
+                // Pictures look best with the window in front.
+                NSApp.activate()
                 NSApp.windows.filter { $0 !== window && $0.frame.width > 400 }.forEach { $0.orderOut(nil) }
                 log("holding", to: configuration)
                 return
@@ -721,7 +733,12 @@ final class FixtureData {
         try state.database.setSetting(String(decoding: try JSONEncoder().encode(savedRules), as: UTF8.self), forKey: "savedRulesJSON")
         // Files that have been around for a while, so suggestions and Clean Up have something to show.
         let shot = downloads.appendingPathComponent("Screenshot 2026-05-03 at 10.12.44.png")
-        try Data("fixture screenshot".utf8).write(to: shot)
+        let picture = NSImage(size: NSSize(width: 960, height: 600), flipped: false) { rect in
+            NSGradient(starting: .systemOrange, ending: .systemIndigo)?.draw(in: rect, angle: 60)
+            return true
+        }
+        let png = picture.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }
+        try (png ?? Data("fixture screenshot".utf8)).write(to: shot)
         state.indexSingleFile(url: shot)
         try state.database.write { db in
             let old = Date().timeIntervalSince1970 - 150 * 86_400
@@ -746,6 +763,12 @@ final class FixtureData {
                 CTFramesetterCreateWithAttributedString(text), CFRange(), CGPath(rect: box.insetBy(dx: 40, dy: 50), transform: nil), nil
             )
             CTFrameDraw(frame, context)
+            // Grey bars stand in for the rest of the text, so the page looks like a page.
+            context.setFillColor(CGColor(gray: 0.87, alpha: 1))
+            for row in 0..<16 {
+                let width: CGFloat = row % 5 == 4 ? 190 : 340 - CGFloat(row * 37 % 50)
+                context.fill(CGRect(x: 40, y: 380 - CGFloat(row) * 20, width: width, height: 6))
+            }
             context.endPDFPage()
         }
         context.closePDF()

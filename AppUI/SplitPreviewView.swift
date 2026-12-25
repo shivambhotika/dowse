@@ -228,15 +228,40 @@ struct PDFJumpPreview: NSViewRepresentable {
     final class Coordinator { var shown: (url: URL, page: Int?, highlight: String?)? }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeNSView(context: Context) -> PDFView {
-        let view = PDFView()
+    /// The page changes size while the window settles, which moves the match out of view.
+    /// So the jump is repeated on each new size, until the reader scrolls.
+    final class JumpingPDFView: PDFView {
+        private var target: (point: NSPoint, page: PDFPage)?
+        private var jumpedAt: NSSize = .zero
+
+        func jump(to point: NSPoint, on page: PDFPage) {
+            target = (point, page)
+            jumpedAt = .zero
+            needsLayout = true
+        }
+
+        override func layout() {
+            super.layout()
+            guard let target, bounds.width > 0, bounds.height > 0, bounds.size != jumpedAt else { return }
+            jumpedAt = bounds.size
+            go(to: PDFDestination(page: target.page, at: target.point))
+        }
+
+        override func scrollWheel(with event: NSEvent) {
+            target = nil
+            super.scrollWheel(with: event)
+        }
+    }
+
+    func makeNSView(context: Context) -> JumpingPDFView {
+        let view = JumpingPDFView()
         view.autoScales = true
         view.displayMode = .singlePageContinuous
         view.backgroundColor = .clear
         return view
     }
 
-    func updateNSView(_ pdfView: PDFView, context: Context) {
+    func updateNSView(_ pdfView: JumpingPDFView, context: Context) {
         if let shown = context.coordinator.shown,
            shown.url == url,
            shown.page == pageNumber,
@@ -265,14 +290,15 @@ struct PDFJumpPreview: NSViewRepresentable {
                     pdfView.highlightedSelections = chosen
                     if let first = chosen.first, let page = first.pages.first {
                         // Leave some of the page above the sentence, so it can be read in place.
-                        pdfView.go(to: first.bounds(for: page).insetBy(dx: 0, dy: -120), on: page)
+                        let top = page.bounds(for: .cropBox).maxY
+                        pdfView.jump(to: NSPoint(x: 0, y: min(first.bounds(for: page).maxY + 120, top)), on: page)
                         return
                     }
                 }
             }
         }
         if let targetPage {
-            pdfView.go(to: targetPage)
+            pdfView.jump(to: NSPoint(x: 0, y: targetPage.bounds(for: .cropBox).maxY), on: targetPage)
         }
     }
 }

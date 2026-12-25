@@ -849,8 +849,12 @@ struct DowseMainWindow: View {
     @State private var showingFirstRun = false
     @State private var isRerunningSetup = false
 
-    init(state: DowseAppState, selection: SidebarItem = .home) {
+    private let searchPage: SearchPageView?
+
+    /// `searchPage` lets the picture mode open Search with something already typed.
+    init(state: DowseAppState, selection: SidebarItem = .home, searchPage: SearchPageView? = nil) {
         self.state = state
+        self.searchPage = searchPage
         _selection = State(initialValue: selection)
     }
 
@@ -868,7 +872,7 @@ struct DowseMainWindow: View {
             case .home:
                 AnyView(HomeView(state: state))
             case .search:
-                AnyView(SearchPageView(state: state))
+                AnyView(searchPage ?? SearchPageView(state: state))
             case .downloads:
                 AnyView(DownloadsView(state: state))
             case .comingUp:
