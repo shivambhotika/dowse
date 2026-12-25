@@ -1,9 +1,9 @@
 {
   // publish.sh fills these in. A part with no link says "Coming soon".
   const LINKS = {
-    mac: '',
+    mac: 'download/Dowse-1.1.0.dmg',
     iphone: '',
-    android: ''
+    android: 'download/Dowse-1.0.0.apk'
   };
 
   for (const card of document.querySelectorAll('[data-link]')) {
@@ -22,7 +22,7 @@
       a.querySelector('span').textContent = onPhone ? 'Get Dowse' : 'Download for Mac';
       a.querySelector('use').setAttribute('href', '#i-download');
     });
-    document.querySelectorAll('[data-note]').forEach(n => { n.textContent = 'Free. For Apple silicon Macs with macOS 15 or later.'; });
+    document.querySelectorAll('[data-note]').forEach(n => { n.textContent = 'Free. For Apple chip and Intel Macs with macOS 15 or later.'; });
   }
 
   // Made-up files for the search box. "also" holds related words, as the app's own search does.
