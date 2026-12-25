@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
@@ -11,11 +12,42 @@ public enum AppleFoundationModelsSupport {
         public let detail: String
     }
 
-    public static func currentAvailability() -> Availability {
-        #if canImport(FoundationModels)
-        if #available(macOS 26.0, *) {
-            let model = SystemLanguageModel.default
-            if model.isAvailable {
+    /// Returns `true` only on a real Intel Mac.
+    /// On an Apple Silicon Mac running under Rosetta (`sysctl.proc_translated == 1`
+    /// or `hw.optional.arm64 == 1`), returns `false`.
+    public static func isRealIntelMac() -> Bool {
+        #if arch(arm64)
+        return false
+        #else
+        var translated: Int32 = 0
+        var tSize = MemoryLayout<Int32>.size
+        if sysctlbyname("sysctl.proc_translated", &translated, &tSize, nil, 0) == 0, translated == 1 {
+            return false
+        }
+        var hasArm64: Int32 = 0
+        var aSize = MemoryLayout<Int32>.size
+        if sysctlbyname("hw.optional.arm64", &hasArm64, &aSize, nil, 0) == 0, hasArm64 == 1 {
+            return false
+        }
+        return true
+        #endif
+    }
+
+    /// Pure availability decision separated for unit testing across chip and OS combinations.
+    public static func availability(
+        isIntelMac: Bool,
+        macOS26OrLater: Bool,
+        systemModelAvailable: Bool
+    ) -> Availability {
+        if isIntelMac {
+            return Availability(
+                isAvailable: false,
+                displayLabel: "Not available on Intel Macs",
+                detail: "Not available on Intel Macs. Dowse answers by quoting your files."
+            )
+        }
+        if macOS26OrLater {
+            if systemModelAvailable {
                 return Availability(
                     isAvailable: true,
                     displayLabel: "Apple Intelligence (On-Device)",
@@ -28,12 +60,28 @@ public enum AppleFoundationModelsSupport {
                 detail: "Turn on Apple Intelligence in System Settings to enable Tier 0 answers. Extractive cited answers remain active."
             )
         }
-        #endif
         return Availability(
             isAvailable: false,
             displayLabel: "Requires macOS 26+",
             detail: "Extractive cited answers remain active locally on macOS 15."
         )
+    }
+
+    public static func currentAvailability() -> Availability {
+        let intel = isRealIntelMac()
+        if intel {
+            return availability(isIntelMac: true, macOS26OrLater: false, systemModelAvailable: false)
+        }
+        #if canImport(FoundationModels)
+        if #available(macOS 26.0, *) {
+            return availability(
+                isIntelMac: false,
+                macOS26OrLater: true,
+                systemModelAvailable: SystemLanguageModel.default.isAvailable
+            )
+        }
+        #endif
+        return availability(isIntelMac: false, macOS26OrLater: false, systemModelAvailable: false)
     }
 
     public static var isAvailable: Bool {

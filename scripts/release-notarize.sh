@@ -15,7 +15,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 MODE="${1:-release}"
-VERSION="${VERSION:-1.0.0}"
+VERSION="${VERSION:-1.1.0}"
 BUILD="${BUILD:-$(git rev-list --count HEAD)}"
 SCRATCH="${SCRATCH:-$HOME/.cache/dowse-build}"
 RELEASE_DIR="${RELEASE_DIR:-$HOME/Developer/Dowse-Release}"
@@ -34,7 +34,7 @@ case "$MODE" in
     [ "$CONFIG" = release ] || { echo "A release needs CONFIG=release." >&2; exit 1; }
     [ -z "$(git status --porcelain)" ] || { echo "Commit your changes first, so the DMG matches a commit." >&2; exit 1; }
     SIGN=(--force --options runtime --timestamp --sign "$IDENTITY")
-    DMG="$RELEASE_DIR/Dowse-$VERSION-arm64.dmg" ;;
+    DMG="$RELEASE_DIR/Dowse-$VERSION.dmg" ;;
   *) echo "Use: $0 test | release" >&2; exit 1 ;;
 esac
 
@@ -50,13 +50,26 @@ STAGE="$WORK/stage"
 APP="$STAGE/Dowse.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$RELEASE_DIR"
 
-echo "==> Building ($CONFIG)"
+echo "==> Building universal binaries ($CONFIG: arm64 + x86_64)"
+SCRATCH_ARM="$SCRATCH-arm64"
+SCRATCH_X86="$SCRATCH-x86_64"
 for product in App dowse-mcp dowse-server; do
-  swift build -c "$CONFIG" --scratch-path "$SCRATCH" --product "$product"
+  swift build -c "$CONFIG" --arch arm64 --scratch-path "$SCRATCH_ARM" --product "$product"
+  swift build -c "$CONFIG" --arch x86_64 --scratch-path "$SCRATCH_X86" --product "$product"
 done
-BIN="$(swift build -c "$CONFIG" --scratch-path "$SCRATCH" --show-bin-path)"
-cp "$BIN/App" "$APP/Contents/MacOS/Dowse"
-cp "$BIN/dowse-mcp" "$BIN/dowse-server" "$APP/Contents/MacOS/"
+BIN_ARM="$(swift build -c "$CONFIG" --arch arm64 --scratch-path "$SCRATCH_ARM" --show-bin-path)"
+BIN_X86="$(swift build -c "$CONFIG" --arch x86_64 --scratch-path "$SCRATCH_X86" --show-bin-path)"
+
+echo "==> Joining arm64 and x86_64 with lipo"
+lipo -create "$BIN_ARM/App" "$BIN_X86/App" -output "$APP/Contents/MacOS/Dowse"
+lipo -create "$BIN_ARM/dowse-mcp" "$BIN_X86/dowse-mcp" -output "$APP/Contents/MacOS/dowse-mcp"
+lipo -create "$BIN_ARM/dowse-server" "$BIN_X86/dowse-server" -output "$APP/Contents/MacOS/dowse-server"
+for bin in Dowse dowse-mcp dowse-server; do
+  ARCHS="$(lipo -archs "$APP/Contents/MacOS/$bin")"
+  echo "   $bin: $ARCHS"
+  case " $ARCHS " in *" arm64 "*) ;; *) echo "$bin is missing arm64" >&2; exit 1 ;; esac
+  case " $ARCHS " in *" x86_64 "*) ;; *) echo "$bin is missing x86_64" >&2; exit 1 ;; esac
+done
 # Removes local names and folder paths from the programs.
 strip -S -x "$APP/Contents/MacOS/"*
 
