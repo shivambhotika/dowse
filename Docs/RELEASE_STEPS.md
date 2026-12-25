@@ -1,4 +1,6 @@
-# How to release Dowse 1.0.0
+# How to release Dowse
+
+Last used for Mac 1.1.0 on 2026-12-26. The one-time account steps below are done. Project background: [AGENTS.md](../AGENTS.md).
 
 The scripts do the work. The steps marked **You** need your Apple account, so only you can do them. Never put a password in a chat or a file.
 
@@ -17,23 +19,42 @@ The scripts do the work. The steps marked **You** need your Apple account, so on
 
 ## Mac
 
+1. Raise the version in `scripts/release-notarize.sh` (`VERSION`), `project.yml` and `DowseMCP/main.swift`.
+2. Run all tests on both chip types ([AGENTS.md](../AGENTS.md), section 7), then commit. The script refuses to run with uncommitted changes.
+3. Check there is at least 3 GB free: `df -h /System/Volumes/Data`.
+4. Build it. Allow Terminal to control Finder if macOS asks, because Finder arranges the DMG window.
+
 ```bash
-IDENTITY="Developer ID Application: Your Name (TEAMID)" ./scripts/release-notarize.sh release
+RELEASE_DIR="$HOME/Developer/Dowse-Release/final" IDENTITY="Developer ID Application: Your Name (TEAMID)" ./scripts/release-notarize.sh release
 ```
 
-It builds the app, has Apple check it and makes the DMG in `~/Developer/Dowse-Release`. To try it on this Mac only, use `./scripts/release-notarize.sh test`.
+`security find-identity -v -p codesigning` shows the exact name. The script builds the app for Apple chips and for Intel, joins them into one, has Apple check it and makes `Dowse-<version>.dmg`. To try it on this Mac only, use `./scripts/release-notarize.sh test`.
 
-Put it on the website, from the website folder:
+Before you publish, open the DMG and check the app inside:
 
 ```bash
-./publish.sh mac
+lipo -archs /Volumes/Dowse/Dowse.app/Contents/MacOS/Dowse
+```
+
+```bash
+spctl --assess --type execute --verbose /Volumes/Dowse/Dowse.app
+```
+
+The first must say `x86_64 arm64`. The second must say `accepted` and `Notarized Developer ID`.
+
+Put it on the website, from the website folder (`~/Developer/local-mac-brain/website`). Always give the full path, because an old DMG that Apple did not approve is also in `~/Developer/Dowse-Release`:
+
+```bash
+./publish.sh mac "$HOME/Developer/Dowse-Release/final/Dowse-1.1.0.dmg"
 ```
 
 ```bash
 vercel deploy --prod
 ```
 
-Then download it from the site on another Mac and open it.
+Then download it from the site, compare `shasum -a 256` with the original, and open it on another Mac.
+
+To go back to an older version, publish its DMG the same way. Every approved DMG stays in `final/`.
 
 ## iPhone
 
@@ -60,6 +81,6 @@ A TestFlight build stops working after 90 days, so send a new one before that.
 
 Connect with the code, search with a filter, ask a question, open a file, save to the Vault and open it with no internet.
 
-## Not in 1.0.0
+## Not in 1.0.0 or 1.1.0
 
 Sending files from a phone to the Mac (Share to Dowse), better names for files, and glass folders in Library.

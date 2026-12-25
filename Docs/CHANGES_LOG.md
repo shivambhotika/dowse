@@ -3,27 +3,33 @@
 Living log of code changes, commits, verification results, and open items.
 **Rule:** Update this file every time code is written and committed (see [AGENTS.md](../AGENTS.md)).
 
-## Current Repo State (2026-12-25)
+Folders, branches, open work and the release state are in [AGENTS.md](../AGENTS.md), sections 0 and 10.
 
-- **Active worktree:** `~/Developer/local-mac-brain-new-look`
-- **Branch:** `v1` (branched from `new-look` `1b3ab44`, cherry-picked `app-icons` `49af027` → `4df2a8e`)
-- **Progress matrix:** See [Docs/V1_REPORT.md](V1_REPORT.md).
-- **Release steps (user-only):** See [Docs/RELEASE_STEPS.md](RELEASE_STEPS.md).
-- **Free disk space:** ~1.8 GiB (`df -h ~`, dropped during Android Gradle run — stopped before iOS build per `< 3 GB` rule).
+## Version 1.1.0 (`v1.1`), released 2026-12-26
 
-## Known Conflicts & Remaining Work
+Mac only. Adds Intel Macs. The phone apps stay at 1.0.0. No database change.
 
-| Area | Details | Status |
-|---|---|---|
-| Duplicate dirty worktree | `~/Developer/local-mac-brain` (`round-2`, `a0c90fd`) has 26 modified files + 3 untracked items overlapping with `24bdb63`. Left untouched. | Needs user decision |
-| Mac UI rewrites (Parts 3, 4, 6, 7) | `LibraryBrowserView` split + `GlassFolder` tiles, filter chips (`Type`/`Date`/`Folder`), Command Bar two-piece glass capsule, Downloads "Better name" sheet, Home "From your phone" live card | Not done |
-| Phone extensions & UI (Parts 5, 8, 9) | iOS `DowseShare` + App Group + background `URLSession`, Android `ShareActivity` + WorkManager, phone thumbnail cache (32 MB RAM / 100 MB disk), filter sheets, Android `material-icons-extended` vector swap | Not done |
-| Interactive visual & device checks (Parts 11–12) | Live walkthroughs & screenshots vs `Docs/design/v1/screens/`, 20k-file idle-CPU/table-size report, unsigned DMG smoke test, store screenshots, VoiceOver/TalkBack audit | Not checked |
-| `comingUp` Home cap | Aligned to `4` (hero + 3 following) on both iOS (`DowseCompanionClient.swift:517`) and Android (`DowseApiClient.kt:324`) | Fixed (`1b3ab44`) |
-| `/api/collections/items` fields | Enriched with `path`, `ext`, `byteSize`, `modifiedAt`, `isICloudOffloaded`, `category` | Fixed (`1b3ab44`) |
-| `ReceivedItemStore` audit findings | Caught `Data(contentsOf:)` and `.removeItem(` in `Engine/Search/ReceivedItemStore.swift`; moved `uploads.json` read/delete into `CompanionServer.swift` | Fixed (`23bc315`) |
-| `AGENTS.md` stale `gh` note | Updated to reflect `/opt/homebrew/bin/gh` is installed | Fixed (`3ddb101`) |
-| `DowseApiClientTest.kt:79` | Fixed nullable receiver warning (`out.parentFile?.mkdirs()`) | Fixed (`3ddb101`) |
+### `6e43e5b` — the commit that 1.1.0 was built from
+- `dowse-mcp` and `project.yml` now say 1.1.0. The iPhone and Android versions went back to 1.0.0.
+- `B7UploadFaultTests` uses the server built beside the test bundle. Before this, an Intel run tested the Apple chip server.
+- Checked: 259 of 259 tests on an Apple chip. On Intel under Rosetta, the server, upgrade and wording suites (10 of 10), confirmed to start the Intel server.
+
+### `cb97cea`
+- The AI page in Settings names the right chip. `QueryRewriter` and `RuleCompiler` use the shared `AppleFoundationModelsSupport.isAvailable`.
+- New `B7UploadFaultTests`: tests the real server with failed, repeated and simultaneous uploads.
+- Checked: 259 of 259 on an Apple chip. 257 of 259 on Intel under Rosetta; the two failures were speed limits.
+
+### `690465e`
+- `scripts/release-notarize.sh` builds for both chips and joins them. The file is now `Dowse-<version>.dmg`, about 20 MB.
+- `isRealIntelMac()` and plain wording for Intel Macs, with `IntelSupportTests`.
+- New `Docs/INTEL_TEST.md`.
+
+### Release
+- `Dowse-1.1.0.dmg`, build 121, SHA-256 `d2f448b3f2a132cba3d13f318db34bba9cb3be9f414fdc63817df9869a356f13`. Apple accepted the app and the DMG.
+- Checked in the final file: approval on both, all three programs hold both chip types, and `dowse-server` and `dowse-mcp` start on each. The live download matches the original.
+
+### Not checked
+A real Intel Mac, and the main window of the release build.
 
 ## Commit History on `v1` (Most Recent First)
 
