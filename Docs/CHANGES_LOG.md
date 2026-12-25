@@ -120,3 +120,7 @@ Living log of code changes, commits, verification results, and open items.
 - "Hide from AI Tools" shows the right tick in Library, Downloads and the command bar.
 - `scripts/release-notarize.sh` builds the app from nothing and adds the Applications shortcut, picture and icon.
 - "Check for Updates…" opens https://dowse-mac.vercel.app/.
+- Mac: the page beside an answer now opens at the matching sentence. It used to scroll past it.
+- Picture details such as "orientation:landscape" are no longer shown under files.
+- iPhone: "Try with Sample Files" shows the app without a Mac. Search filters stay visible while you type. An answer with one source has no number.
+- `scripts/release-iphone.sh`, `scripts/release-android.sh` and `Companion/store/` hold what TestFlight and the stores need.

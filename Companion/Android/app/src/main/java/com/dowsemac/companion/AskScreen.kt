@@ -45,7 +45,7 @@ fun AskScreen(
 
         if (vm.askHistory.isEmpty() && !vm.isAsking && vm.askError == null) {
             Column(modifier = Modifier.weight(1f).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Ask your Mac anything. Answers come with cited sources.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Ask about anything in your files. Every answer shows where it came from.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 examples.forEach { ex ->
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant,
