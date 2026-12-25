@@ -27,7 +27,7 @@ struct AskTabView: View {
                 if history.isEmpty && !isAsking && errorText == nil {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
-                            Text("Ask your Mac anything. Answers come with cited sources.")
+                            Text("Ask about anything in your files. Every answer shows where it came from.")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                             ForEach(examples, id: \.self) { ex in
@@ -118,7 +118,7 @@ struct AskTabView: View {
     private func turnView(_ turn: SessionTurn) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(turn.question)
-                .font(.headline)
+                .font(.subheadline)
                 .foregroundStyle(.secondary)
             if let sentences = turn.response.sentences, !sentences.isEmpty {
                 let isRedacted = sentences.contains { $0.text.contains("••••") }
@@ -139,8 +139,8 @@ struct AskTabView: View {
                 } else {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(Array(sentences.enumerated()), id: \.offset) { _, s in
-                            Text(citedText(sentence: s))
-                                .font(.body)
+                            Text(citedText(sentence: s, numbered: (turn.response.sources?.count ?? 0) > 1))
+                                .font(sentences.count == 1 ? .title2.bold() : .body)
                                 .foregroundStyle(.primary)
                         }
                     }
@@ -181,21 +181,23 @@ struct AskTabView: View {
             }
             if let sources = turn.response.sources, !sources.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Sources")
+                    Text("Where this came from")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     ForEach(sources) { src in
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
-                                Text("[\(src.index)]")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(MobileTheme.oreText)
+                                if sources.count > 1 {
+                                    Text("[\(src.index)]")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(MobileTheme.oreText)
+                                }
                                 Text(src.fileName)
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
                                 if let page = src.pageNumber {
-                                    Text("p. \(page)")
+                                    Text("Page \(page)")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -211,6 +213,8 @@ struct AskTabView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
                         .contentShape(Rectangle())
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAddTraits(.isButton)
                         .onTapGesture {
                             let targetID = (src.fileID?.isEmpty == false) ? src.fileID! : ""
                             guard !targetID.isEmpty else {
@@ -227,9 +231,10 @@ struct AskTabView: View {
         .padding(.horizontal, 16)
     }
 
-    private func citedText(sentence: AskSentence) -> AttributedString {
+    private func citedText(sentence: AskSentence, numbered: Bool) -> AttributedString {
         var attr = AttributedString(sentence.text)
-        for num in sentence.citations {
+        // One source needs no number.
+        for num in sentence.citations where numbered {
             var badge = AttributedString(" [\(num)]")
             badge.foregroundColor = MobileTheme.oreText
             badge.font = .caption.weight(.bold)

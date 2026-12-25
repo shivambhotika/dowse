@@ -63,6 +63,8 @@ final class EssentialsVault: ObservableObject {
         var dir = vaultDir
         try? dir.setResourceValues(values)
         loadManifest()
+        // In case the app was closed while showing the sample files.
+        removeSamples()
     }
 
     func unlock() async {
@@ -292,6 +294,11 @@ final class EssentialsVault: ObservableObject {
         items.removeAll { $0.fileID == item.fileID }
         try? saveManifest()
         statusText = "\(items.count) offline · Encrypted"
+    }
+
+    /// Clears made-up papers when someone leaves the sample files.
+    func removeSamples() {
+        for item in items where item.fileID.hasPrefix(SampleMac.idPrefix) { remove(item: item) }
     }
 
     func removeAll() {

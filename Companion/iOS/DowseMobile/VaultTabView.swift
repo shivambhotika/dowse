@@ -107,9 +107,12 @@ struct VaultTabView: View {
                                                     .foregroundStyle(.orange)
                                             }
                                         }
+                                        Spacer(minLength: 0)
                                     }
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityAddTraits(picked ? .isSelected : [])
                             }
                         }
                     }
@@ -159,7 +162,7 @@ struct VaultTabView: View {
                 }
                 Text(kind.rawValue).font(.subheadline).opacity(0.85)
                 Spacer()
-                Text(isSaved ? "Saved \(MobileTheme.friendlyDate(item.pinnedAt))" : "This copy is missing. Add it again.")
+                Text(isSaved ? "Saved: \(MobileTheme.friendlyDate(item.pinnedAt))" : "This copy is missing. Add it again.")
                     .font(.subheadline).opacity(0.85)
             }
             .foregroundStyle(.white)

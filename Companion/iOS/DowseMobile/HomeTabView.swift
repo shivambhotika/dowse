@@ -28,6 +28,7 @@ struct HomeTabView: View {
                     }
                     if !collections.isEmpty { collectionList }
                     if !recent.isEmpty { recentList }
+                    if client.isSample && isLoaded { sampleNote }
                     if !isLoaded { ProgressView().frame(maxWidth: .infinity).padding(.top, 80) }
                 }
                 .padding(.horizontal, 20)
@@ -66,6 +67,19 @@ struct HomeTabView: View {
             errorMessage = error.localizedDescription
         }
         isLoaded = true
+    }
+
+    private var sampleNote: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("These are sample files").font(.headline)
+            Text("Connect your Mac to see your own.").font(.subheadline).foregroundStyle(.secondary)
+            Button("Leave Sample Files") {
+                vault.removeSamples()
+                client.leaveSample()
+            }
+            .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func offlineNotice(_ message: String) -> some View {

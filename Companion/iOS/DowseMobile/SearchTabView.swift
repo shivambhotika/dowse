@@ -28,50 +28,7 @@ struct SearchTabView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if let errorMessage, !results.isEmpty || !recentFiles.isEmpty {
-                    HStack(spacing: 10) {
-                        Image(systemName: "wifi.exclamationmark")
-                            .foregroundStyle(.orange)
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.primary)
-                            .lineLimit(2)
-                        Spacer()
-                        Button("Retry") { reloadCurrent() }
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(MobileTheme.oreText)
-                            .frame(minHeight: 44)
-                    }
-                    .padding(.horizontal, 16)
-                    .background(Color(.secondarySystemBackground))
-                    Divider()
-                }
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(filters, id: \.id) { filter in
-                            let active = selectedKind == filter.id
-                            Button {
-                                selectedKind = filter.id
-                                reloadCurrent()
-                            } label: {
-                                Text(filter.label)
-                                    .font(.subheadline.weight(active ? .semibold : .regular))
-                                    .padding(.horizontal, 14)
-                                    .frame(minHeight: 34)
-                                    .background(active ? MobileTheme.oreFill.opacity(0.20) : Color(.secondarySystemBackground))
-                                    .foregroundStyle(active ? MobileTheme.oreText : .primary)
-                                    .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                            .frame(minHeight: 44)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                }
-
-                Divider()
-
+                topRow
                 contentList
             }
             .navigationTitle("Search")
@@ -86,6 +43,39 @@ struct SearchTabView: View {
             .fileOpener(opener, client: client, vault: vault)
         }
         .tint(MobileTheme.oreText)
+    }
+
+    /// The filters, and a note above them when the Mac can't be reached.
+    private var topRow: some View {
+        VStack(spacing: 0) {
+            if let errorMessage, !results.isEmpty || !recentFiles.isEmpty {
+                HStack(spacing: 10) {
+                    Image(systemName: "wifi.exclamationmark")
+                        .foregroundStyle(.orange)
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                    Spacer()
+                    Button("Retry") { reloadCurrent() }
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(MobileTheme.oreText)
+                        .frame(minHeight: 44)
+                }
+                .padding(.horizontal, 16)
+                .background(Color(.secondarySystemBackground))
+                Divider()
+            }
+
+            // Not a sideways ScrollView: iOS 26 hid one here behind the search bar's fade.
+            Picker("Kind of file", selection: $selectedKind) {
+                ForEach(filters, id: \.id) { Text($0.label).tag($0.id) }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .onChange(of: selectedKind) { _, _ in reloadCurrent() }
+        }
     }
 
     @ViewBuilder private var contentList: some View {

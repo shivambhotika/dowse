@@ -26,6 +26,36 @@ final class DowseMobileTests: XCTestCase {
         )
     }
 
+    func testSampleFilesAnswerLikeAMac() async throws {
+        let client = DowseCompanionClient()
+        client.startSample()
+        let found = try await client.search(query: "insurance")
+        XCTAssertEqual(found.results.first?.fileName, "Car insurance.pdf")
+        let bills = try await client.search(query: "bills due")
+        XCTAssertEqual(bills.results.first?.fileName, "Electricity bill.pdf")
+        let coming = try await client.fetchComingUp()
+        XCTAssertEqual(coming.first.map { DueWords.countdown($0.isoDate) }, "4 days")
+        for (question, name) in ["When does my lease renew?": "Flat lease.pdf", "What bills are due this month?": "Electricity bill.pdf",
+                                 "Summarize my latest receipt": "Rent receipt.pdf"] {
+            let answer = try await client.ask(question: question)
+            XCTAssertEqual(answer.sources?.first?.fileName, name, question)
+        }
+        let nothing = try await client.ask(question: "Who won the match?")
+        XCTAssertNil(nothing.sentences)
+        for paper in SampleMac.papers {
+            let url = try await client.downloadFile(fileID: paper.fileID, fileName: paper.name)
+            XCTAssertGreaterThan(try Data(contentsOf: url).count, 20)
+        }
+        let root = try makeTempDir()
+        let vault = EssentialsVault(storageRoot: root)
+        await vault.syncSelected(Array(try await client.fetchEssentials().prefix(2)), from: client)
+        XCTAssertEqual(vault.items.count, 2)
+        XCTAssertTrue(EssentialsVault(storageRoot: root).items.isEmpty, "Sample papers must not stay after the app closes")
+        vault.removeSamples()
+        client.leaveSample()
+        XCTAssertTrue(vault.items.isEmpty)
+    }
+
     func testDatesReadLikeWords() throws {
         let parts = DateComponents(year: 2026, month: 12, day: 24, hour: 15)
         let now = try XCTUnwrap(Calendar(identifier: .gregorian).date(from: parts))

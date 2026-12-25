@@ -85,6 +85,11 @@ struct PairingWelcomeView: View {
                         .frame(minHeight: 44)
                         .foregroundStyle(MobileTheme.oreText)
                     }
+
+                    Button("Try with Sample Files") { client.startSample() }
+                        .frame(minHeight: 44)
+                        .foregroundStyle(MobileTheme.oreText)
+                        .disabled(isConnecting)
                 }
                 .padding(.horizontal)
                 .padding(.bottom, 16)

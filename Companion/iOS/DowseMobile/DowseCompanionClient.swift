@@ -241,7 +241,21 @@ final class DowseCompanionClient: ObservableObject {
     @Published var isShowingCached = false
     @Published var lastLatencyMs: Double?
 
-    var isPaired: Bool { !(token ?? "").isEmpty }
+    /// Shows made-up files instead of a Mac's. Lasts until the app closes or the person leaves it.
+    @Published private(set) var isSample = false
+
+    var isPaired: Bool { isSample || !(token ?? "").isEmpty }
+
+    func startSample() {
+        isSample = true
+        isConnected = true
+        isShowingCached = false
+    }
+
+    func leaveSample() {
+        isSample = false
+        isConnected = false
+    }
 
     private var activeSearchTask: URLSessionDataTask?
 
@@ -387,6 +401,7 @@ final class DowseCompanionClient: ObservableObject {
                 throw CompanionClientError.keychainSaveFailed(fpStatus)
             }
         }
+        self.isSample = false
         self.token = token
         self.pinnedFingerprint = fingerprint
         self.macHostName = host
@@ -405,6 +420,7 @@ final class DowseCompanionClient: ObservableObject {
     }
 
     private func performAuthed(path: String, queryItems: [URLQueryItem] = [], method: String = "GET", body: Data? = nil) async throws -> Data {
+        if isSample { return try SampleMac.reply(path: path, query: queryItems, body: body) }
         guard let token, !token.isEmpty else { throw CompanionClientError.accessRemoved }
         let bases = candidateBases()
         guard !bases.isEmpty else { throw CompanionClientError.unreachable(macHostName) }
@@ -553,6 +569,7 @@ final class DowseCompanionClient: ObservableObject {
     }
 
     func downloadFile(fileID: String, fileName: String, query: String? = nil) async throws -> URL {
+        if isSample { return try SampleMac.writeFile(id: fileID) }
         guard let token, !token.isEmpty else { throw CompanionClientError.accessRemoved }
         var items = [URLQueryItem(name: "id", value: fileID)]
         if let query, !query.isEmpty { items.append(URLQueryItem(name: "q", value: query)) }

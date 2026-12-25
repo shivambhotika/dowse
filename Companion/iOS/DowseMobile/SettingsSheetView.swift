@@ -12,7 +12,17 @@ struct SettingsSheetView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("My Mac") {
+                if client.isSample {
+                    Section {
+                        Button("Leave Sample Files") {
+                            vault.removeSamples()
+                            client.leaveSample()
+                            dismiss()
+                        }
+                    } footer: {
+                        Text("You are looking at made-up files. Connect your Mac to see your own.")
+                    }
+                } else { Section("My Mac") {
                     HStack {
                         Text("Name")
                         Spacer()
@@ -27,6 +37,7 @@ struct SettingsSheetView: View {
                     }
                 }
 
+                }
                 Section("How It Works") {
                     Text("Your files stay on your Mac. Searches and questions go straight between this iPhone and your Mac over your home Wi-Fi or Tailscale.")
                         .font(.footnote)
@@ -37,8 +48,10 @@ struct SettingsSheetView: View {
                     Button("Remove Saved Files", role: .destructive) {
                         showRemoveVaultConfirm = true
                     }
-                    Button("Disconnect", role: .destructive) {
-                        showDisconnectConfirm = true
+                    if !client.isSample {
+                        Button("Disconnect", role: .destructive) {
+                            showDisconnectConfirm = true
+                        }
                     }
                 }
 
