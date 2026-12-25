@@ -207,6 +207,7 @@ struct DownloadsView: View {
             return true
         }
         .onAppear { triage.load() }
+        .onChange(of: triage.suggestions.map(\.fileID), initial: true) { _, ids in state.refreshHiddenFromAI(for: ids) }
         .onChange(of: state.searchableCount) { _, _ in triage.load() }
         .modifier(TriageMoveSheet(triage: triage))
     }

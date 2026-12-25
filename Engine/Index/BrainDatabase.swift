@@ -79,33 +79,54 @@ public final class BrainDatabase: @unchecked Sendable {
         }) ?? false
     }
 
-    private func writePreUpgradeBackup(databasePath: String) -> String? {
-        let backupPath = databasePath + ".pre-upgrade-backup"
-        guard let backupQueue = try? DatabaseQueue(path: backupPath) else { return nil }
-        do {
-            try queue.backup(to: backupQueue)
-            return backupPath
-        } catch {
-            return nil
-        }
+    static let upgradeCopySuffix = ".pre-upgrade-backup"
+
+    private func writePreUpgradeBackup(databasePath: String) throws -> String {
+        let backupPath = databasePath + Self.upgradeCopySuffix
+        let backupQueue = try DatabaseQueue(path: backupPath)
+        try queue.backup(to: backupQueue)
+        return backupPath
+    }
+
+    /// The app, `dowse-server` and `dowse-mcp` can open the database at the same moment.
+    /// Only one of them may copy and upgrade it; the others wait and then find it done.
+    private static func withUpgradeLock<T>(databasePath: String, _ body: () throws -> T) throws -> T {
+        let descriptor = open(databasePath + ".upgrade-lock", O_CREAT | O_RDWR, 0o600)
+        guard descriptor >= 0 else { return try body() }
+        defer { close(descriptor) }
+        flock(descriptor, LOCK_EX)
+        defer { flock(descriptor, LOCK_UN) }
+        return try body()
     }
 
     private func migrate(databasePath: String?) throws {
-        var backupPath: String?
-        let upgradingExistingDB = hasPendingUpgrade()
-        if upgradingExistingDB, let databasePath {
-            backupPath = writePreUpgradeBackup(databasePath: databasePath)
-        }
-
         let migrator = Self.makeMigrator()
-        do {
-            try migrator.migrate(queue)
-        } catch {
-            if upgradingExistingDB {
-                let message = "Dowse couldn't finish updating your data. Your existing folders, rules, history, reminders, and paired phones were left untouched."
-                throw BrainDatabaseError.upgradeFailed(backupPath: backupPath, userMessage: message)
+        guard let databasePath else { return try migrator.migrate(queue) }
+        try Self.withUpgradeLock(databasePath: databasePath) {
+            guard hasPendingUpgrade() else {
+                try migrator.migrate(queue)
+                StorageMaintenance.deleteUpgradeCopy(ofDatabaseAt: databasePath)
+                return
             }
-            throw error
+            let backupPath: String
+            do {
+                backupPath = try writePreUpgradeBackup(databasePath: databasePath)
+            } catch {
+                StorageMaintenance.deleteUpgradeCopy(ofDatabaseAt: databasePath)
+                throw BrainDatabaseError.upgradeFailed(
+                    backupPath: nil,
+                    userMessage: "Dowse needs to update its data but couldn't make a safety copy first, so nothing was changed. Free up some disk space, then open Dowse again."
+                )
+            }
+            do {
+                try migrator.migrate(queue)
+            } catch {
+                throw BrainDatabaseError.upgradeFailed(
+                    backupPath: backupPath,
+                    userMessage: "Dowse couldn't finish updating your data. Your existing folders, rules, history, reminders, and paired phones were left untouched."
+                )
+            }
+            StorageMaintenance.deleteUpgradeCopy(ofDatabaseAt: databasePath)
         }
     }
 

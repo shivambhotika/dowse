@@ -101,6 +101,15 @@ public struct StorageMaintenance: Sendable {
         return resolvedCandidate.hasPrefix(prefix)
     }
 
+    /// Deletes the copy Dowse made of its own database before an upgrade. It holds the same text as
+    /// the old database, including passwords that are cleaned afterwards, so it must not stay behind.
+    static func deleteUpgradeCopy(ofDatabaseAt databasePath: String) {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let url = URL(fileURLWithPath: databasePath + BrainDatabase.upgradeCopySuffix + suffix)
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
     private func expireOldSnapshots(olderThanDays days: Double, now: Date, bytesReclaimed: inout Int64) -> Int {
         let fm = FileManager.default
         guard fm.fileExists(atPath: snapshotRoot.path) else { return 0 }

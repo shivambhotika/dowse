@@ -357,3 +357,43 @@ struct Step1BPrivacyRepairTests {
         #expect(store.beginPending(uploadID: "up-2", fileName: "doc.pdf", phoneID: "p1", phoneName: "Test Phone", byteSize: 200) == false)
     }
 }
+
+@Suite("Password layouts found in the last review")
+struct PasswordReviewTests {
+    static let value = "Zq7fakeVal9x"
+
+    @Test("The value is hidden", arguments: [
+        ("Password - Zq7fakeVal9x", "txt"), ("password → Zq7fakeVal9x", "txt"), ("pwd: Zq7fakeVal9x", "txt"),
+        ("Wifi pass: Zq7fakeVal9x", "txt"), ("Passwort: Zq7fakeVal9x", "txt"), ("DB_PASS=Zq7fakeVal9x", "env"),
+        ("user,pwd\nbob,Zq7fakeVal9x", "csv"), ("name,password\n\"Smith, Bob\",Zq7fakeVal9x", "csv"),
+        ("site\tuser\tpassword\nx\tbob\tZq7fakeVal9x", "tsv"),
+        ("| Site | User | Password |\n|---|---|---|\n| x | bob | Zq7fakeVal9x |", "md"),
+        ("password: Zq7fakeVal9x, user: bob", "txt"), ("Password: Zq7fakeVal9x\r\nnext", "txt")
+    ])
+    func hidden(text: String, ext: String) {
+        let r = SecretRedactor.redact(text: text, fileExtension: ext)
+        #expect(r.foundSecret)
+        #expect(!r.text.contains(Self.value))
+    }
+
+    @Test("Unsure keeps the words and hides the file", arguments: [
+        "password: sunshine", "password: my dog Rex", "The admin password is Tiger"
+    ])
+    func unsure(text: String) {
+        let r = SecretRedactor.redact(text: text, fileExtension: "txt")
+        #expect(r.text == text)
+        #expect(r.shouldMarkPrivate)
+    }
+
+    @Test("Ordinary words are left alone", arguments: [
+        "Address: 12 Lake Road, Pune, Pin: 411045", "Password reset: https://example.com/help",
+        "Password policy: 12 characters or more", "Shipping: 2026-12-25", "Secretary: Asha-Rao",
+        "Secret Santa: 25-Dec-2026", "Spinning class: 18:30-19:30", "The password is required.", "Pineapple: 250g/box",
+        "Write down your recovery phrase and keep it somewhere safe and never share it with anyone else"
+    ])
+    func ordinary(text: String) {
+        let r = SecretRedactor.redact(text: text, fileExtension: "txt")
+        #expect(r.text == text)
+        #expect(!r.shouldMarkPrivate)
+    }
+}

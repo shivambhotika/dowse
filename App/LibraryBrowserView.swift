@@ -509,6 +509,7 @@ struct LibraryBrowserView: View {
         .onChange(of: state.searchableCount) { _, _ in reload(after: .milliseconds(500)) }
         .onDisappear { reloadTask?.cancel() }
         .onChange(of: selectedItem?.id) { _, _ in copiedToast = false }
+        .onChange(of: items.map(\.id), initial: true) { _, ids in state.refreshHiddenFromAI(for: ids) }
         .onChange(of: selectedItemIDs) { _, ids in
             if let firstID = ids.first {
                 selectedItem = items.first { $0.id == firstID }

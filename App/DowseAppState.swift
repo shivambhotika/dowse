@@ -363,7 +363,7 @@ public final class DowseAppState: ObservableObject {
 
     public func toggleHideFromAI(fileID: String) {
         let store = FilePrivacyStore(database: database)
-        let hide = !hiddenFromAIIDs.contains(fileID)
+        let hide = !store.isPrivateForAI(fileID: fileID)
         store.setUserOverride(fileID: fileID, isPrivate: hide)
         if hide {
             hiddenFromAIIDs.insert(fileID)

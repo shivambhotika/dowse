@@ -76,6 +76,13 @@ public final class ExtractionPipeline: @unchecked Sendable {
             )
         }
 
+        // A value can run over from one page to the next. The pages are kept as they are,
+        // but the file stays hidden from AI tools.
+        if !foundSecret, !uncertainSecret, segments.count > 1 {
+            let whole = segments.map(\.text).joined(separator: "\n")
+            uncertainSecret = SecretRedactor.redact(text: whole, fileExtension: ext).shouldMarkPrivate
+        }
+
         let chunks = chunker.chunk(segments: segments)
 
         // 3. Lazy hash (feeds exact-duplicate detection); large-file hashing is chunked internally.

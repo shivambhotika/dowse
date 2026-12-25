@@ -97,8 +97,8 @@ struct SafeUpgradeTests {
         // Upgrade by opening with BrainDatabase.
         let upgraded = try BrainDatabase(path: dbPath)
 
-        // Pre-upgrade backup was created.
-        #expect(FileManager.default.fileExists(atPath: dbPath + ".pre-upgrade-backup"))
+        // The safety copy holds uncleaned text, so it must be gone after a good upgrade.
+        #expect(!FileManager.default.fileExists(atPath: dbPath + ".pre-upgrade-backup"))
 
         // Verify all data survived.
         let counts = try upgraded.queue.read { db in
@@ -186,6 +186,37 @@ struct SafeUpgradeTests {
         #expect(folderCount == 1)
     }
 
+    @Test("Without a safety copy the upgrade does not start")
+    func noCopyNoUpgrade() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dbPath = dir.appendingPathComponent("dowse.sqlite").path
+        try seedOldDatabase(at: dbPath)
+        // A folder that is not empty in the copy's place makes the copy fail.
+        let blocker = dir.appendingPathComponent("elsewhere/missing.sqlite").path
+        try FileManager.default.createSymbolicLink(atPath: dbPath + ".pre-upgrade-backup", withDestinationPath: blocker)
+        #expect(throws: BrainDatabaseError.self) { _ = try BrainDatabase(path: dbPath) }
+        let raw = try DatabaseQueue(path: dbPath)
+        let applied = try raw.read { try String.fetchAll($0, sql: "SELECT identifier FROM grdb_migrations") }
+        #expect(!applied.contains(BrainDatabase.latestSchemaID))
+        #expect(!applied.contains("schema-v12-entity-rules-version"))
+        // Next time there is room, it works.
+        _ = try BrainDatabase(path: dbPath)
+    }
+
+    @Test("Four programs opening an old database together upgrade it once")
+    func simultaneousOpen() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dbPath = dir.appendingPathComponent("dowse.sqlite").path
+        try seedOldDatabase(at: dbPath)
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<4 { group.addTask { _ = try BrainDatabase(path: dbPath) } }
+            try await group.waitForAll()
+        }
+        #expect(!FileManager.default.fileExists(atPath: dbPath + ".pre-upgrade-backup"))
+    }
+
     @Test("DowseUpdateConfig hides Check for Updates until a valid http/https address is set")
     func updateConfigValidation() {
         #expect(DowseUpdateConfig.downloadURL(from: "") == nil)
@@ -193,7 +224,6 @@ struct SafeUpgradeTests {
         #expect(DowseUpdateConfig.downloadURL(from: "javascript:alert(1)") == nil)
         #expect(DowseUpdateConfig.downloadURL(from: "file:///etc/passwd") == nil)
         #expect(DowseUpdateConfig.downloadURL(from: "https://example.com/dowse/download")?.absoluteString == "https://example.com/dowse/download")
-        // Default shipping value stays empty so the menu item is hidden until set.
-        #expect(DowseUpdateConfig.downloadURL() == nil)
+        #expect(DowseUpdateConfig.downloadURL()?.scheme == "https")
     }
 }

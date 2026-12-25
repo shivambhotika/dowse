@@ -9,7 +9,7 @@ import GRDB
 /// Unchecked files (missing row or older `rules_version`) count as private for AI tools.
 /// A person's explicit `user_override` always wins in both directions and survives moves/renames.
 public enum FilePrivacy {
-    public static let rulesVersion: Int = 2
+    public static let rulesVersion: Int = 3
     public static let allowAISettingKey = "allowAIReadPrivateFiles"
     public static let scrubPendingSettingKey = "filePrivacyScrubPending"
     /// Full-text sign scan limit; files longer than this are marked private rather than silently truncated.
@@ -268,6 +268,8 @@ public struct FilePrivacyStore: Sendable {
 
         while !Task.isCancelled {
             if let cap = maxFiles, totalChecked >= cap { break }
+            // Renew the lease so a long check is not started a second time by another process.
+            guard database.tryAcquireLease(name: "file_privacy_backfill", owner: owner, ttlSeconds: 120) else { break }
             let remaining = maxFiles.map { min(step, $0 - totalChecked) } ?? step
             let rows: [Pending] = (try? await database.queue.read { db in
                 try Row.fetchAll(db, sql: """
@@ -297,7 +299,7 @@ public struct FilePrivacyStore: Sendable {
             var redactedInBatch: Set<String> = []
             var filesToReextract: [(String, String)] = []
 
-            try? database.write { db in
+            do { try database.write { db in
                 for item in rows {
                     let chunkRows = try Row.fetchAll(db, sql: """
                         SELECT id, text_content FROM chunks WHERE file_id = ? ORDER BY chunk_index ASC
@@ -415,6 +417,10 @@ public struct FilePrivacyStore: Sendable {
                             updated_at = excluded.updated_at
                         """, arguments: [item.id, eval.isPrivate ? 1 : 0, eval.reason, FilePrivacy.rulesVersion, hadFlag, now])
                 }
+            } } catch {
+                // For example a full disk. The same files would come back forever, so stop;
+                // they stay private and are checked at the next start.
+                break
             }
 
             if !redactedInBatch.isEmpty {

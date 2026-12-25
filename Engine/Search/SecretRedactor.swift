@@ -79,13 +79,13 @@ public enum SecretRedactor {
     // markdown bold (**Password:**), JSON quotes ("password":), or followed by separator (`:`, `=`,
     // prose `is`/`was`, or whitespace).
     private static let labelCorePattern =
-        #"(?:[A-Za-z0-9_]*?(?:password|passphrase|passcode|passwd|client[ _-]?secret|api[ _-]?(?:key|token)|access[ _-]?token|auth[ _-]?token|secret[ _-]?key|secret|pin)(?:[A-Za-z0-9_]*))"#
+        #"(?:[A-Za-z0-9_]*?(?:password|passphrase|passcode|passwd|passwort|contraseña|contrasena|mot de passe|client[ _-]?secret|api[ _-]?(?:key|token)|access[ _-]?token|auth[ _-]?token|secret[ _-]?key)[A-Za-z0-9_]*|(?<![A-Za-z0-9])(?:[A-Za-z0-9]+_)*(?:secret|token|pin|pwd|pw|pass|cvv|cvc)(?:_[A-Za-z0-9]+)*(?![A-Za-z0-9]))"#
 
     // Labeled pair with explicit separator (`:` or `=`) anywhere on a line.
     // Handles markdown bold (`**Password:**`), compound names (`DB_PASSWORD=`), JSON quotes (`"password":`),
     // and short qualifiers (`password for NAS:`).
     private static let separatedLabelRegex = try! NSRegularExpression(
-        pattern: #"(?i)([*_"']?"# + labelCorePattern + #"[*_"]?(?:[ \t]+[A-Za-z0-9_-]+){0,2}\s*[:=]\s*[*_"']*)([^\r\n]+)"#
+        pattern: #"(?i)([*_"']?"# + labelCorePattern + #"[*_"]?(?:[ \t]+(?!-[ \t])[A-Za-z0-9_-]+){0,2}\)?(?:\s*(?:[:=]|→|->)\s*|[ \t]+[-–—][ \t]+)[*_"']*)([^\r\n]+)"#
     )
 
     // Prose connector form: "The wifi password is VALUE" / "admin passcode is 84920173"
@@ -109,7 +109,7 @@ public enum SecretRedactor {
     )
 
     private static let csvSecretHeaders: Set<String> = [
-        "password", "passwd", "pass", "passcode", "passphrase", "secret", "token", "api_key", "apikey", "client_secret"
+        "password", "passwd", "pass", "pwd", "pw", "cvv", "pin", "passcode", "passphrase", "secret", "token", "api_key", "apikey", "client_secret"
     ]
 
     private static let placeholderTokens: Set<String> = [
@@ -126,8 +126,30 @@ public enum SecretRedactor {
         "required", "optional", "field", "must", "should", "can", "will", "not",
         "this", "that", "here", "there", "please", "enter", "list", "santa", "policy",
         "link", "expires", "stored", "safely", "team", "notes", "internal", "reset",
-        "rotate", "every", "quarter", "your", "our", "my", "check", "ask", "admin"
+        "rotate", "every", "quarter", "your", "our", "my", "check", "ask", "admin",
+        "characters", "character", "minimum", "maximum", "least", "more", "length", "wrong", "incorrect",
+        "set", "saved", "expired", "needed", "missing", "invalid", "same", "safe", "weak",
+        "strong", "too", "case", "sensitive", "changed", "updated", "only", "used", "protected", "yes", "no",
+        "it", "what", "when", "how", "if", "changes", "manager", "never", "always", "also", "now", "n/a"
     ]
+
+    /// Words after a password label that show the line is about passwords and does not hold one.
+    private static let topicRegex = try! NSRegularExpression(
+        pattern: #"(?i)\b(?:password|passcode|pin|secret|token|pass)s?[ \t]+(?:reset|policy|policies|manager|rules?|requirements?|strength|length|hint|field|santa|sauce|garden|expiry|expires|changed|updated)\b"#
+    )
+
+    /// Dates, times, percentages and measurements are never treated as a password.
+    private static let plainValueRegex = try! NSRegularExpression(
+        pattern: #"^(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[-/. ](?:\d{1,2}|[A-Za-z]{3,9})[-/. ]\d{2,4}|\d{1,2}:\d{2}(?:[-–]\d{1,2}:\d{2})?|\d+(?:\.\d+)?%?)$"#
+    )
+
+    private static let devicePinRegex = try! NSRegularExpression(
+        pattern: #"(?i)\b((?:home|my|wifi|bank|account|mobile|garage|voicemail|atm|card|debit|credit|phone|sim|door|gate|alarm|upi|lock|locker|safe|device|login|tablet|ipad|iphone|laptop)[ \t]+(?:pin|passcode|code)(?:[ \t]+(?:is|was)|[ \t]*[:=-])?[ \t]+)(\d{3,12})\b"#
+    )
+
+    private static let wordPhraseRegex = try! NSRegularExpression(
+        pattern: #"(?i)\b(?:seed|recovery|mnemonic|backup|secret)[ \t]+(?:phrase|words)\b[ \t]*[:=-]?[ \t]*(?:\r?\n[ \t]*)*((?:(?:\d{1,2}[.)][ \t]*)?[a-z]{3,8}[ \t\r\n,]+){11,23}(?:\d{1,2}[.)][ \t]*)?[a-z]{3,8})\b"#
+    )
 
     private static let recoveryHeaderRegex = try! NSRegularExpression(
         pattern: #"(?i)\b(?:recovery|backup|two[- ]?factor|2fa)\s+codes?\b|\bemergency\s+kit\b"#
@@ -213,37 +235,48 @@ public enum SecretRedactor {
             return Result(text: current, foundSecret: foundSecret, classification: foundSecret ? .secret : .ordinary)
         }
 
+        for (regex, group) in [(devicePinRegex, 2), (wordPhraseRegex, 1)] {
+            let range = NSRange(current.startIndex..<current.endIndex, in: current)
+            let mutable = NSMutableString(string: current)
+            for m in regex.matches(in: current, range: range).reversed() {
+                let old = mutable.substring(with: m.range(at: group))
+                // "Write down your recovery phrase and keep it safe" is advice, not a phrase.
+                if group == 1, old.lowercased().split(whereSeparator: { !$0.isLetter }).contains(where: { proseStopWords.contains(String($0)) }) { continue }
+                foundSecret = true
+                mutable.replaceCharacters(in: m.range(at: group), with: mask + String(repeating: "\n", count: old.filter { $0.isNewline }.count))
+            }
+            current = mutable as String
+        }
+
         // 3. Process line-by-line for non-code files (CSV columns, markdown tables, labels, next-line values, recovery lists).
         var lines = current.components(separatedBy: "\n")
 
-        // 3a. CSV header detection: find any password/pass/secret/token column.
-        var csvSecretCols: Set<Int> = []
-        if lowerExt == "csv" || (lines.count >= 2 && lines[0].contains(",") && !lines[0].contains(":")) {
-            let headers = lines[0].split(separator: ",", omittingEmptySubsequences: false).map {
-                $0.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "\"'"))).lowercased()
-            }
-            for (idx, h) in headers.enumerated() where csvSecretHeaders.contains(h) || labelLooksSecret(h) {
-                csvSecretCols.insert(idx)
+        // 3a. Tables: a password column in a CSV/TSV file, or in a Markdown table.
+        var headerCols: Set<Int> = []
+        var tableDelimiter: Character = ","
+        if lines.count >= 2 {
+            let header = lines[0]
+            tableDelimiter = [",", ";", "\t"].max { a, b in
+                header.filter { $0 == a }.count < header.filter { $0 == b }.count
+            } ?? ","
+            if header.contains(tableDelimiter), ["csv", "tsv"].contains(lowerExt) || !header.contains(":") {
+                headerCols = secretColumns(in: header, delimiter: tableDelimiter)
             }
         }
-        if !csvSecretCols.isEmpty && lines.count >= 2 {
+        if !headerCols.isEmpty {
             for i in 1..<lines.count {
-                let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
-                if trimmed.isEmpty { continue }
-                var cols = lines[i].split(separator: ",", omittingEmptySubsequences: false).map(String.init)
-                var changed = false
-                for colIdx in csvSecretCols where colIdx < cols.count {
-                    let raw = cols[colIdx].trimmingCharacters(in: .whitespaces)
-                    let cls = classifyValue(raw, label: "password")
-                    if cls == .secret {
-                        cols[colIdx] = mask
-                        foundSecret = true
-                        changed = true
-                    } else if cls == .uncertain {
-                        sawUncertain = true
-                    }
-                }
-                if changed { lines[i] = cols.joined(separator: ",") }
+                maskColumns(headerCols, in: &lines[i], delimiter: tableDelimiter, found: &foundSecret, uncertain: &sawUncertain)
+            }
+        }
+        var markdownCols: Set<Int> = []
+        for i in 0..<lines.count {
+            guard lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("|") else { markdownCols = []; continue }
+            let isRule = lines[i].allSatisfy { "|-: \t\r".contains($0) }
+            if isRule { continue }
+            if i + 1 < lines.count, lines[i + 1].contains("-"), lines[i + 1].allSatisfy({ "|-: \t\r".contains($0) }) {
+                markdownCols = secretColumns(in: lines[i], delimiter: "|")
+            } else if !markdownCols.isEmpty {
+                maskColumns(markdownCols, in: &lines[i], delimiter: "|", found: &foundSecret, uncertain: &sawUncertain)
             }
         }
 
@@ -336,6 +369,12 @@ public enum SecretRedactor {
                 continue
             }
 
+            // "Password policy: ...", "Password reset: ..." and "Secret Santa: ..." talk about a topic.
+            if topicRegex.firstMatch(in: line, range: lineRange) != nil {
+                if line.lowercased().contains("token=") || line.lowercased().contains("key=") { sawUncertain = true }
+                continue
+            }
+
             // Separated label pairs anywhere on line (handles multiple pairs like "Username: bob  Password: VALUE",
             // JSON `"password": "VALUE"`, YAML `db_password: VALUE`, env `DB_PASSWORD=VALUE`, markdown `**Password:** VALUE`).
             let sepMatches = separatedLabelRegex.matches(in: line, range: lineRange)
@@ -350,7 +389,7 @@ public enum SecretRedactor {
                     // Avoid false positives on generic English words after "pin" when it's a postal code.
                     let candidate = extractCandidateValue(from: rest, isQuotedStart: prefix.hasSuffix("\"") || prefix.hasSuffix("'"))
                     guard let (candRangeInRest, candVal) = candidate else { continue }
-                    let cls = classifyValue(candVal, label: lowerLabel)
+                    let cls = classifyValue(candVal, label: lowerLabel, context: line)
                     if cls == .secret {
                         foundSecret = true
                         let absRange = NSRange(location: restRange.location + candRangeInRest.location, length: candRangeInRest.length)
@@ -368,10 +407,10 @@ public enum SecretRedactor {
             if !proseMatches.isEmpty {
                 let mutable = NSMutableString(string: line)
                 for m in proseMatches.reversed() where m.numberOfRanges >= 3 {
-                    let label = mutable.substring(with: m.range(at: 1)).lowercased()
+                    let label = extractLabelKeyword(from: mutable.substring(with: m.range(at: 1)))
                     let valRange = m.range(at: 2)
                     let val = mutable.substring(with: valRange)
-                    let cls = classifyValue(val, label: label)
+                    let cls = classifyValue(val, label: label, context: line)
                     if cls == .secret {
                         foundSecret = true
                         mutable.replaceCharacters(in: valRange, with: mask)
@@ -387,7 +426,9 @@ public enum SecretRedactor {
             if let bm = bareLabelRegex.firstMatch(in: line, range: lineRange), bm.numberOfRanges >= 2 {
                 let valRange = bm.range(at: 1)
                 let val = nsLine.substring(with: valRange)
-                let cls = classifyValue(val, label: "password")
+                let label = extractLabelKeyword(from: String(nsLine.substring(to: valRange.location)))
+                // Without a separator a plain word proves nothing ("Password required", "Pin board").
+                let cls = val.allSatisfy(\.isLetter) ? .ordinary : classifyValue(val, label: label, context: line)
                 if cls == .secret {
                     foundSecret = true
                     let m = NSMutableString(string: line)
@@ -413,7 +454,7 @@ public enum SecretRedactor {
 
     private static func extractLabelKeyword(from prefix: String) -> String {
         let lower = prefix.lowercased()
-        for kw in ["passphrase", "passcode", "passwd", "password", "client_secret", "client-secret", "clientsecret", "client secret", "api_key", "api-key", "apikey", "api key", "access_token", "access-token", "access token", "auth_token", "auth-token", "auth token", "secret", "pin"] {
+        for kw in ["passphrase", "passcode", "passwd", "password", "client_secret", "client-secret", "clientsecret", "client secret", "api_key", "api-key", "apikey", "api key", "access_token", "access-token", "access token", "auth_token", "auth-token", "auth token", "secret key", "secret_key", "passwort", "contraseña", "contrasena", "mot de passe", "secret", "token", "cvv", "cvc", "pwd", "pin", "pass", "pw"] {
             if lower.contains(kw) { return kw }
         }
         return ""
@@ -434,13 +475,21 @@ public enum SecretRedactor {
             }
         }
 
+        // "VALUE, user: bob" and "VALUE;user=bob": the first token is the value.
+        if let first = rest.split(whereSeparator: \.isWhitespace).first, rest.hasPrefix(first),
+           let cut = first.firstIndex(where: { $0 == ";" }) ?? (first.hasSuffix(",") ? first.index(before: first.endIndex) : nil),
+           cut > first.startIndex, !rest.hasPrefix("\""), !rest.hasPrefix("'") {
+            let val = String(first[..<cut])
+            return (NSRange(location: 0, length: (val as NSString).length), val)
+        }
+
         // Stop before another key-value pair separated by 2+ spaces, or trailing comment/JSON close.
         var trimmed = rest
         if let doubleSpace = trimmed.range(of: "  ") {
             trimmed = String(trimmed[..<doubleSpace.lowerBound])
         }
         // Trim trailing whitespace and JSON delimiters.
-        while let last = trimmed.last, last == " " || last == "\t" || last == "," || last == "}" || last == "]" || last == ";" {
+        while let last = trimmed.last, last == " " || last == "\t" || last == "\r" || last == "," || last == "}" || last == "]" || last == ";" {
             trimmed.removeLast()
         }
         // Unwrap matching quotes if present.
@@ -469,23 +518,43 @@ public enum SecretRedactor {
     /// Step 2: Value shape classifier.
     /// Returns `.secret` when clearly a credential, `.ordinary` when plainly prose/postal/placeholder,
     /// and `.uncertain` when a label exists but the value is ambiguous.
-    private static func classifyValue(_ raw: String, label: String) -> Classification {
-        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+    private static func classifyValue(_ raw: String, label: String, context: String = "") -> Classification {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != mask else { return .ordinary }
         if isPlaceholderOrTemplate(trimmed) { return .ordinary }
+        let bare = trimmed.lowercased().trimmingCharacters(in: .punctuationCharacters)
+        if placeholderTokens.contains(bare) || proseStopWords.contains(bare) { return .ordinary }
+        let lowerValue = trimmed.lowercased()
+        if lowerValue.hasPrefix("http://") || lowerValue.hasPrefix("https://") {
+            return lowerValue.contains("token=") || lowerValue.contains("key=") ? .uncertain : .ordinary
+        }
+        let isAllDigits = trimmed.allSatisfy(\.isNumber)
+        if !isAllDigits, plainValueRegex.firstMatch(in: trimmed, range: NSRange(location: 0, length: (trimmed as NSString).length)) != nil {
+            return .ordinary
+        }
+        if label == "cvv" || label == "cvc" {
+            return isAllDigits && (3...4).contains(trimmed.count) ? .secret : .ordinary
+        }
+        // Short everyday words ("pass", "token") need a value that clearly looks made up.
+        if ["pass", "pw", "pwd", "token"].contains(label) {
+            let mixed = trimmed.contains(where: \.isLetter) && trimmed.contains(where: \.isNumber)
+            if !trimmed.contains(where: \.isWhitespace) && mixed && trimmed.count >= 8 { return .secret }
+            return label.hasPrefix("pw") ? .uncertain : .ordinary
+        }
 
         // Postal/PIN codes: Indian 6-digit postal PINs (e.g. `560001`, `400 001`) are ordinary,
         // unless qualified as a device/door/home/card PIN.
         if label == "pin" {
             let digitsOnly = trimmed.filter { !$0.isWhitespace && $0 != "-" }
             if digitsOnly.count == 6 && digitsOnly.allSatisfy(\.isNumber) {
+                // A postal code and a six-digit PIN look the same. Never blank it out on a guess.
                 let postalLike = digitsOnly.hasSuffix("001") || digitsOnly.hasSuffix("000") || digitsOnly.hasSuffix("002") || digitsOnly.hasSuffix("003")
-                return postalLike ? .ordinary : .secret
+                return postalLike || looksLikeAddress(context) ? .ordinary : .uncertain
             }
             if digitsOnly.count == 4 && digitsOnly.allSatisfy(\.isNumber) {
                 return .secret
             }
-            return .uncertain
+            return .ordinary
         }
 
         let words = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
@@ -496,18 +565,14 @@ public enum SecretRedactor {
             let stopWordCount = lowerWords.filter { proseStopWords.contains($0) }.count
 
             // Clearly ordinary phrases like "Required field", "see the wiki", "Santa list".
-            if stopWordCount >= 1 { return .ordinary }
-            if words.count == 2 {
-                // Two capitalized/dictionary-like plain-alpha words (e.g. "Santa list") are ordinary.
-                let allPlainAlpha = words.allSatisfy { w in w.allSatisfy(\.isLetter) }
-                if allPlainAlpha { return .ordinary }
-                return .uncertain
-            }
-            // 4+ plain lowercase alphabetic words (3–12 chars each, no stop words) => Diceware passphrase.
-            if words.count >= 4 && words.allSatisfy({ w in w.count >= 3 && w.count <= 12 && w.allSatisfy({ $0.isLetter && $0.isLowercase }) }) {
+            if stopWordCount * 2 >= words.count { return .ordinary }
+            // 4+ plain alphabetic words => Diceware passphrase.
+            if words.count >= 4 && words.count <= 12 && stopWordCount == 0
+                && words.allSatisfy({ w in w.count >= 3 && w.count <= 12 && w.allSatisfy(\.isLetter) }) {
                 return .secret
             }
-            return .ordinary
+            // Anything else after a password label may hold one. Keep the words, hide the file.
+            return .uncertain
         }
 
         // Single-token value.
@@ -525,10 +590,52 @@ public enum SecretRedactor {
         if hasDigit && !hasUpper && !hasLower && !hasSymbol && trimmed.count >= 6 { return .secret }
         // - Long single lowercase/alpha token (>= 14 chars, e.g., token/key)
         if trimmed.count >= 14 { return .secret }
-        // - Short plain alpha word (e.g. "none", "optional") already handled; anything else stays uncertain.
-        if trimmed.allSatisfy(\.isLetter) && trimmed.count <= 10 {
-            return .ordinary
-        }
+        // - A plain word ("sunshine") can be a real password: keep the text, hide the file.
         return .uncertain
+    }
+
+    private static func looksLikeAddress(_ line: String) -> Bool {
+        let lower = line.lowercased()
+        if ["pin code", "pincode", "postal", "address"].contains(where: lower.contains) { return true }
+        let words = Set(lower.split { !$0.isLetter }.map(String.init))
+        let places: Set<String> = ["road", "rd", "street", "st", "nagar", "lane", "layout", "sector", "phase", "floor", "flat", "apartment", "district", "state", "city", "india", "colony", "marg", "bengaluru", "bangalore", "mumbai", "delhi", "pune", "chennai", "hyderabad", "kolkata", "ahmedabad"]
+        return !words.isDisjoint(with: places)
+    }
+
+    /// Splits one table row, keeping delimiters inside double quotes.
+    private static func cells(of line: String, delimiter: Character) -> [String] {
+        var result = [""]
+        var quoted = false
+        for ch in line {
+            if ch == "\"" && delimiter != "|" { quoted.toggle() }
+            if ch == delimiter && !quoted { result.append("") } else { result[result.count - 1].append(ch) }
+        }
+        return result
+    }
+
+    private static func secretColumns(in header: String, delimiter: Character) -> Set<Int> {
+        var found: Set<Int> = []
+        for (i, cell) in cells(of: header, delimiter: delimiter).enumerated() {
+            let name = cell.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'*_"))).lowercased()
+            if csvSecretHeaders.contains(name) || (labelLooksSecret(name) && !name.contains("secretary")) { found.insert(i) }
+        }
+        return found
+    }
+
+    private static func maskColumns(_ columns: Set<Int>, in line: inout String, delimiter: Character, found: inout Bool, uncertain: inout Bool) {
+        var row = cells(of: line, delimiter: delimiter)
+        var changed = false
+        for i in columns where i < row.count {
+            let value = row[i].trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"")))
+            switch classifyValue(value, label: "password") {
+            case .secret:
+                if let r = row[i].range(of: value) { row[i].replaceSubrange(r, with: mask) }
+                found = true
+                changed = true
+            case .uncertain: uncertain = true
+            case .ordinary: break
+            }
+        }
+        if changed { line = row.joined(separator: String(delimiter)) }
     }
 }
