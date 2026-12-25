@@ -5,7 +5,7 @@ import Foundation
 /// "Check for Updates…" stays hidden from the Dowse menu and Settings.
 /// Dowse itself never connects to the internet — clicking it only opens this URL in your browser.
 public enum DowseUpdateConfig {
-    public static let downloadPageURLString: String = ""
+    public static let downloadPageURLString: String = "https://dowse-mac.vercel.app/"
 
     public static func downloadURL(from raw: String = downloadPageURLString) -> URL? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)

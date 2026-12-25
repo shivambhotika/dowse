@@ -9,13 +9,13 @@ These steps require your Apple Developer account, certificates, passwords, Play 
    xcrun notarytool store-credentials "dowse-notary" \
      --apple-id "<you@example.com>" --team-id "24Z2B23848" --password "<app-specific-password>"
    ```
-4. **Build, Sign & Notarize Mac DMG:**
+4. **Make the Mac DMG:** Try it first with `./scripts/release-notarize.sh test`. That DMG is only for this Mac. For the one people download, commit everything, then:
    ```bash
    IDENTITY="Developer ID Application: Your Name (24Z2B23848)" \
      PROFILE="dowse-notary" \
-     ./scripts/release-notarize.sh
+     ./scripts/release-notarize.sh release
    ```
-   Confirm `Dowse.app/Contents/Resources/Assets.car` exists and `ArtWelcome` / `MenuBarGlyph` render in the packaged app.
+   The script builds `Dowse.app` from nothing each time. It stops if a picture, the icon, or the signature is missing.
 5. **iPhone App Group & Shared Keychain:** In Apple Developer Identifiers, register App Group `group.com.dowsemac.companion` and attach it (plus the shared Keychain group) to both `DowseMobile` and `DowseShare` once the Share Extension target is enabled.
 6. **Physical Device Testing:**
    - Install `DowseMobile` on your real iPhone and test pairing (QR + manual), Search filters, Ask, Share Extension, Vault Face ID, and offline/Mac-asleep behavior.

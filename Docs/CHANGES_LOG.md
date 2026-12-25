@@ -111,3 +111,12 @@ Living log of code changes, commits, verification results, and open items.
 - `7c4a681` — Bugs 10–18 (Android): `file_paths.xml`, `PairingLink` parser & confirm, Ask `fileID`, `comingUp`, cancel download, friendly errors, disconnect clear, pairing rotation & icon.
 - `cf074b6` — Bugs 2–9 (iPhone): Vault privacy fix, real file export, Save to Vault, Ask `fileID` & closest, Try Again, `comingUp`, cancel search, multi-address download.
 - `600940d` — Bug 1 (Server): `/api/ask` adds `fileID` on sources and `closestFileItems`.
+
+## Review fixes after 0dafbbb
+
+- Password hiding: 52 new ways to write a password were tried. 32 slipped through before, 6 do now (listed in the review). Unsure cases hide the file from AI tools and keep the words. `rulesVersion` is 3, so old files are checked again.
+- Upgrade: the safety copy is deleted after a good upgrade, an upgrade without a copy does not start, and only one program upgrades at a time.
+- Privacy check of old files stops on a write error (full disk) and no longer repeats forever. It renews its lease.
+- "Hide from AI Tools" shows the right tick in Library, Downloads and the command bar.
+- `scripts/release-notarize.sh` builds the app from nothing and adds the Applications shortcut, picture and icon.
+- "Check for Updates…" opens https://dowse-mac.vercel.app/.
