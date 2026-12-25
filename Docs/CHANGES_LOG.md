@@ -27,7 +27,13 @@ Living log of code changes, commits, verification results, and open items.
 
 ## Commit History on `v1` (Most Recent First)
 
-### Current commit (`v1`) — Step 1B: Repair private files, two-step SecretRedactor, schema-v16, two-phase uploads
+### Current commit (`v1`) — Safe upgrade backup/errors & browser-only Check for Updates
+- **Job 1 (Safe upgrade):** Updated `Engine/Index/BrainDatabase.swift` to detect pending migrations on existing databases, write an online WAL-safe backup (`<path>.pre-upgrade-backup`) via GRDB `backup(to:)`, and throw plain-words `BrainDatabaseError.upgradeFailed` leaving original data untouched if migration fails. Updated `App/DowseApp.swift` to display startup errors plainly instead of an endless `ProgressView()`. Added `Tests/EngineTests/SafeUpgradeTests.swift` covering full upgrade from `schema-v11`, interrupted upgrade resuming from `schema-v13`, and failed upgrade safety.
+- **Job 2 (Check for updates):** Added single-source-of-truth `Engine/Network/UpdateConfig.swift` (`DowseUpdateConfig.downloadPageURLString`, default `""`). Added browser-only `Check for Updates…` (via `NSWorkspace.shared.open`) in the Dowse menu (`App/DowseApp.swift`) and Settings → Storage (`App/SettingsViews.swift`), hidden while the URL is empty or invalid.
+- **Job 3 (Website pictures):** Not captured — disk space is **`1.6 GiB` free** (`< 3 GB` stop rule) and `FixtureCapture` still uses `cacheDisplay` (which renders broken white/black regions on macOS 26). Left `Docs/website-shots/` unpopulated rather than copying mockups.
+- **Verified:** `SafeUpgradeTests` (`4/4` passed in `0.227s`), `NetworkGateTests` (both static audits passed), zero new warnings.
+
+### `41dff45` — 2026-12-25 (`v1`) — Step 1B: Repair private files, two-step SecretRedactor, schema-v16, two-phase uploads
 - Added `schema-v16-privacy-hardening` (`file_privacy.had_redacted_secret`, `received_items.status` + index) in `Engine/Index/BrainDatabase.swift`.
 - Rewrote `Engine/Search/SecretRedactor.swift` as a two-step whole-text detector returning `.ordinary` / `.uncertain` / `.secret` (covers all 17 prompt layouts, compound names, markdown bold/tables, CSV columns, URL `user:pass`, code secret assignments, Diceware passphrases, next-line values, prose `is`/`was`, and Indian postal PIN vs secret PIN).
   - **Before:** held-out `3/28` secrets, `13/17` ordinary.

@@ -16,6 +16,7 @@ extension Notification.Name {
 @MainActor
 enum AppServices {
     static var state: DowseAppState?
+    static var startupError: String?
     static var hotkeyManager: HotkeyManager?
     static var isTestingShortcut = false
     /// Captured from the main window's SwiftUI environment so a notification click can
@@ -57,13 +58,32 @@ struct DowseApp: App {
             return
         }
         #endif
-        AppServices.state = try? DowseAppState()
+        do {
+            AppServices.state = try DowseAppState()
+        } catch {
+            AppServices.startupError = error.localizedDescription
+        }
     }
 
     var body: some Scene {
         WindowGroup("Dowse", id: "main") {
             if let state = AppServices.state {
                 DowseMainWindow(state: state)
+            } else if let errorMessage = AppServices.startupError {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("Dowse couldn't open your data")
+                        .font(.title2.weight(.semibold))
+                    Text(errorMessage)
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                    HStack {
+                        Spacer()
+                        Button("Quit Dowse") { NSApp.terminate(nil) }
+                            .keyboardShortcut(.defaultAction)
+                    }
+                }
+                .padding(24)
+                .frame(width: 440)
             } else {
                 ProgressView()
             }
@@ -79,6 +99,13 @@ struct DowseApp: App {
             }
         }
         .commands {
+            if let updateURL = DowseUpdateConfig.downloadURL() {
+                CommandGroup(after: .appInfo) {
+                    Button("Check for Updates…") {
+                        NSWorkspace.shared.open(updateURL)
+                    }
+                }
+            }
             CommandGroup(replacing: .help) {
                 Button("Run Setup Again") {
                     guard let state = AppServices.state else { return }

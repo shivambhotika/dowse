@@ -553,6 +553,22 @@ private struct StorageSettingsTab: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.green)
             }
+            if let updateURL = DowseUpdateConfig.downloadURL() {
+                Divider()
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Updates")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("Opens the download page in your browser. Dowse never connects to the internet to check.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Check for Updates…") {
+                        NSWorkspace.shared.open(updateURL)
+                    }
+                }
+            }
             Spacer()
         }
         .padding(20)

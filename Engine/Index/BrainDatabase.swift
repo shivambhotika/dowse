@@ -4,12 +4,23 @@ import SQLiteExtensions
 
 private let sqliteExtensionsInitializationResult = initialize_sqlite3_extensions()
 
-public enum BrainDatabaseError: Error, Equatable, Sendable {
+public enum BrainDatabaseError: Error, Equatable, Sendable, LocalizedError {
     case sqliteExtensionInitializationFailed(Int32)
+    case upgradeFailed(backupPath: String?, userMessage: String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .sqliteExtensionInitializationFailed(let code):
+            return "Dowse couldn't start its local search engine (code \(code))."
+        case .upgradeFailed(_, let userMessage):
+            return userMessage
+        }
+    }
 }
 
 public final class BrainDatabase: @unchecked Sendable {
     public let queue: DatabaseQueue
+    public static let latestSchemaID = "schema-v16-privacy-hardening"
 
     public init(path: String) throws {
         guard sqliteExtensionsInitializationResult == 0 else {
@@ -29,7 +40,7 @@ public final class BrainDatabase: @unchecked Sendable {
         }
 
         queue = try DatabaseQueue(path: path, configuration: configuration)
-        try migrate()
+        try migrate(databasePath: path)
     }
 
     public static func inMemory() throws -> BrainDatabase {
@@ -52,10 +63,55 @@ public final class BrainDatabase: @unchecked Sendable {
 
     private init(queue: DatabaseQueue) throws {
         self.queue = queue
-        try migrate()
+        try migrate(databasePath: nil)
     }
 
-    private func migrate() throws {
+    private func hasPendingUpgrade() -> Bool {
+        (try? queue.read { db in
+            let hasMigrationsTable = try Bool.fetchOne(
+                db,
+                sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='grdb_migrations')"
+            ) ?? false
+            guard hasMigrationsTable else { return false }
+            let applied = try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations")
+            guard !applied.isEmpty else { return false }
+            return !applied.contains(Self.latestSchemaID)
+        }) ?? false
+    }
+
+    private func writePreUpgradeBackup(databasePath: String) -> String? {
+        let backupPath = databasePath + ".pre-upgrade-backup"
+        guard let backupQueue = try? DatabaseQueue(path: backupPath) else { return nil }
+        do {
+            try queue.backup(to: backupQueue)
+            return backupPath
+        } catch {
+            return nil
+        }
+    }
+
+    private func migrate(databasePath: String?) throws {
+        var backupPath: String?
+        let upgradingExistingDB = hasPendingUpgrade()
+        if upgradingExistingDB, let databasePath {
+            backupPath = writePreUpgradeBackup(databasePath: databasePath)
+        }
+
+        let migrator = Self.makeMigrator()
+        do {
+            try migrator.migrate(queue)
+        } catch {
+            if upgradingExistingDB {
+                let message = "Dowse couldn't finish updating your data. Your existing folders, rules, history, reminders, and paired phones were left untouched."
+                throw BrainDatabaseError.upgradeFailed(backupPath: backupPath, userMessage: message)
+            }
+            throw error
+        }
+    }
+
+    /// Builds the full ordered migrator up to the latest schema version.
+    /// Exposed as internal static so tests can simulate older or interrupted upgrades.
+    static func makeMigrator() -> DatabaseMigrator {
         var migrator = DatabaseMigrator()
         migrator.registerMigration("schema-v1") { db in
             try db.execute(sql: Self.schemaSQL)
@@ -256,7 +312,7 @@ public final class BrainDatabase: @unchecked Sendable {
             try db.execute(sql: "ALTER TABLE received_items ADD COLUMN status TEXT NOT NULL DEFAULT 'complete';")
             try db.execute(sql: "CREATE INDEX IF NOT EXISTS idx_received_items_status ON received_items(status);")
         }
-        try migrator.migrate(queue)
+        return migrator
     }
 
     // MARK: - Startup leases & WAL maintenance
