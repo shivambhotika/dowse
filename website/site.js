@@ -1,8 +1,8 @@
 {
   // publish.sh fills these in. A part with no link says "Coming soon".
   const LINKS = {
-    mac: 'download/Dowse-1.1.0.dmg',
-    iphone: '',
+    mac: 'download/Dowse-1.1.1.dmg',
+    iphone: 'https://testflight.apple.com/join/DQCvDeXc',
     android: 'download/Dowse-1.0.0.apk'
   };
 

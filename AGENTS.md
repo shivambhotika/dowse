@@ -12,10 +12,10 @@ The part below is copied from the full guide, so the basics are here too. If the
 
 ### What has shipped
 
-| App | Version | How people get it | State on 2026-12-26 |
+| App | Version | How people get it | State on 2026-12-27 |
 | --- | --- | --- | --- |
-| Mac | **1.1.0** (build 121), one file for Apple chips and Intel, macOS 15+ | DMG on https://dowse-mac.vercel.app | Live, signed and approved by Apple |
-| iPhone | 1.0.0 (build 118), iOS 17+, iPhone only | TestFlight | Internal testing works. The public link was still waiting for Apple's review when last checked on 2026-12-25 |
+| Mac | **1.1.1** (build 124), one file for Apple chips and Intel, macOS 15+ | DMG on https://dowse-mac.vercel.app | Live, signed and approved by Apple |
+| iPhone | 1.0.0 (build 118), iOS 17+, iPhone only | TestFlight, public link on the website | Live. The build stops working about 2027-03-25, so a newer one is needed before then |
 | Android | 1.0.0 (code 1), Android 8+ | APK on the website | Live. Not tried on a real phone by us |
 
 There is no Mac App Store version, no Google Play version and no Homebrew package. The phone apps did not change in 1.1, so they stay at 1.0.0.
