@@ -15,7 +15,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 MODE="${1:-release}"
-VERSION="${VERSION:-1.1.1}"
+VERSION="${VERSION:-1.1.2}"
 BUILD="${BUILD:-$(git rev-list --count HEAD)}"
 SCRATCH="${SCRATCH:-$HOME/.cache/dowse-build}"
 RELEASE_DIR="${RELEASE_DIR:-$HOME/Developer/Dowse-Release}"
