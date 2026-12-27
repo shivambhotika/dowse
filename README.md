@@ -8,7 +8,7 @@ Download it from **https://dowse-mac.vercel.app**.
 
 | App | Version | Needs |
 | --- | --- | --- |
-| Mac | 1.1.0 | macOS 15 or later, on an Apple chip or Intel |
+| Mac | 1.1.1 | macOS 15 or later, on an Apple chip or Intel |
 | iPhone | 1.0.0 | iOS 17 or later, through TestFlight |
 | Android | 1.0.0 | Android 8 or later |
 
@@ -70,9 +70,9 @@ cd Companion/Android && \
   ./gradlew --no-daemon testDebugUnitTest assembleDebug
 ```
 
-## Status (2026-12-26)
+## Status (2026-12-27)
 
-- **Mac 1.1.0:** 259 of 259 tests pass on Apple chips. On Intel, tested under Rosetta, everything passes except two speed limits. Not yet tried on a real Intel Mac: [Docs/INTEL_TEST.md](Docs/INTEL_TEST.md) is the checklist.
+- **Mac 1.1.1:** all 262 tests pass on Apple chips, though speed tests can go over their limits when the Mac is busy. On Intel, tested under Rosetta, everything passes except two speed limits. Not yet tried on a real Intel Mac: [Docs/INTEL_TEST.md](Docs/INTEL_TEST.md) is the checklist.
 - **iPhone and Android 1.0.0:** unchanged in Mac 1.1.
 - **Not in these versions:** sending files from a phone to the Mac, suggested names for messy files, glass folders in the Library, iPad and Android tablet layouts.
 

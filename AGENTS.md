@@ -10,10 +10,10 @@ If another document disagrees with this one, trust this one, then the code. Sect
 
 ### What has shipped
 
-| App | Version | How people get it | State on 2026-12-26 |
+| App | Version | How people get it | State on 2026-12-27 |
 | --- | --- | --- | --- |
-| Mac | **1.1.0** (build 121), one file for Apple chips and Intel, macOS 15+ | DMG on https://dowse-mac.vercel.app | Live, signed and approved by Apple |
-| iPhone | 1.0.0 (build 118), iOS 17+, iPhone only | TestFlight | Internal testing works. The public link was still waiting for Apple's review when last checked on 2026-12-25 |
+| Mac | **1.1.1** (build 124), one file for Apple chips and Intel, macOS 15+ | DMG on https://dowse-mac.vercel.app | Live, signed and approved by Apple |
+| iPhone | 1.0.0 (build 118), iOS 17+, iPhone only | TestFlight, public link on the website | Live. The build stops working about 2027-03-25, so a newer one is needed before then |
 | Android | 1.0.0 (code 1), Android 8+ | APK on the website | Live. Not tried on a real phone by us |
 
 There is no Mac App Store version, no Google Play version and no Homebrew package. The phone apps did not change in 1.1, so they stay at 1.0.0.
@@ -282,12 +282,12 @@ cd "$REPO/Companion/Android" && \
   ./gradlew --no-daemon testDebugUnitTest assembleDebug
 ```
 
-### Last results (2026-12-26, `6e43e5b`)
+### Last results (2026-12-27, `3de30a1`)
 
 | Check | Result |
 | --- | --- |
-| Apple chip, all tests | 259 of 259 passed |
-| Intel under Rosetta, all tests (`cb97cea`) | 257 of 259. The two failures were speed: 48 ms against 35 ms, and 2.6 s against 2 s |
+| Apple chip, all 262 tests | On a quiet Mac all passed. On 2026-12-27, with the installed Dowse indexing at the same time, one or two speed tests went over their limits in full runs. The same speed tests pass on their own (p50 22.6 ms) |
+| Intel under Rosetta, all tests | 260 of 262. The two failures were speed. On its own, search was still over: 51 ms against 35 ms |
 | Intel, phone server, upgrade and wording tests again (`6e43e5b`) | 10 of 10, using the Intel server |
 | Search speed on the test set, Apple chip | p50 22.8 ms, p95 24.0 ms |
 | Phone apps | Not rebuilt for 1.1. Android last had 17 of 17 tests passing for 1.0 |
@@ -317,7 +317,7 @@ The quality test set last gave: right file in the top five 187 of 200, right cit
 
 | Thing | Place |
 | --- | --- |
-| Approved Mac files | `~/Developer/Dowse-Release/final/`. `Dowse-1.1.0.dmg` is 20,846,296 bytes, SHA-256 `d2f448b3f2a132cba3d13f318db34bba9cb3be9f414fdc63817df9869a356f13` |
+| Approved Mac files | `~/Developer/Dowse-Release/final/`. `Dowse-1.1.1.dmg` is 22,024,398 bytes, SHA-256 `853d868769de797344494f57c8557d55dd6acc1bb24e49081ede1a242113d817`. `Dowse-1.1.0.dmg` is 20,846,296 bytes, SHA-256 `d2f448b3f2a132cba3d13f318db34bba9cb3be9f414fdc63817df9869a356f13` |
 | Not approved, never publish | the older `Dowse-1.0.0-arm64.dmg` directly in `~/Developer/Dowse-Release/` |
 | Mac signing certificate | login Keychain, "Developer ID Application", team `24Z2B23848`, ends 2028-01-24 |
 | Apple notary login | Keychain profile `dowse-notary` |
@@ -339,6 +339,10 @@ Never sign with the certificate "Apple Distribution: another developer". It belo
 ---
 
 ## 10. What is not done
+
+**Not checked in 1.1.1**
+- The speed fixes were measured on made-up libraries, not on the owner's real files. The first start after an update can still be busy while `dowse-server` finishes its one-time work.
+- The real sidebar was not seen, because the test renderer draws it as a white block.
 
 **Not checked in 1.1**
 - Nobody has run it on a real Intel Mac. Everything on Intel was tested under Rosetta. [Docs/INTEL_TEST.md](Docs/INTEL_TEST.md) is a 15-minute checklist for a person who has one.
@@ -365,7 +369,7 @@ Never sign with the certificate "Apple Distribution: another developer". It belo
 
 The owner's order, decided on 2026-12-25: first cover more devices without losing features, then version 1.5.
 
-1. Finish 1.0 and 1.1: open the iPhone public link when Apple allows it, and try every app on real devices.
+1. Finish 1.0 and 1.1: try every app on real devices. The iPhone public link opened on 2026-12-27.
 2. iPad and Android tablets: written up in `TABLETS_LATER.md` (in the `local-mac-brain` folder). Not scheduled.
 3. **1.5:** Share to Dowse from the phone, better file names, glass folders, more features and a proper redesign.
 4. Windows and Linux: not decided.

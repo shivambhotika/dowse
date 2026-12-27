@@ -1,6 +1,6 @@
 # How to release Dowse
 
-Last used for Mac 1.1.0 on 2026-12-26. The one-time account steps below are done. Project background: [AGENTS.md](../AGENTS.md).
+Last used for Mac 1.1.1 on 2026-12-27. The one-time account steps below are done. Project background: [AGENTS.md](../AGENTS.md).
 
 The scripts do the work. The steps marked **You** need your Apple account, so only you can do them. Never put a password in a chat or a file.
 
@@ -45,7 +45,7 @@ The first must say `x86_64 arm64`. The second must say `accepted` and `Notarized
 Put it on the website, from the website folder (`~/Developer/local-mac-brain/website`). Always give the full path, because an old DMG that Apple did not approve is also in `~/Developer/Dowse-Release`:
 
 ```bash
-./publish.sh mac "$HOME/Developer/Dowse-Release/final/Dowse-1.1.0.dmg"
+./publish.sh mac "$HOME/Developer/Dowse-Release/final/Dowse-1.1.1.dmg"
 ```
 
 ```bash
@@ -81,6 +81,6 @@ A TestFlight build stops working after 90 days, so send a new one before that.
 
 Connect with the code, search with a filter, ask a question, open a file, save to the Vault and open it with no internet.
 
-## Not in 1.0.0 or 1.1.0
+## Not in 1.0.0 or 1.1.1
 
 Sending files from a phone to the Mac (Share to Dowse), better names for files, and glass folders in Library.

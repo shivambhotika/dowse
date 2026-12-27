@@ -5,7 +5,7 @@ Living log of code changes, commits, verification results, and open items.
 
 Folders, branches, open work and the release state are in [AGENTS.md](../AGENTS.md), sections 0 and 10.
 
-## Version 1.1.1 (`v1.1`)
+## Version 1.1.1 (`v1.1`), released 2026-12-27
 
 Mac only. Fixes what the owner saw in 1.1.0 on a library of 114,600 files: a slow app, a sidebar pushed off the window, and wrong dates. No database change.
 
@@ -24,6 +24,14 @@ Mac only. Fixes what the owner saw in 1.1.0 on a library of 114,600 files: a slo
 - `ListAndDetail` replaces `HSplitView` on Coming Up, Search and Library. `HSplitView` inside `NavigationSplitView` pushed the sidebar left. The line between the two sides can no longer be dragged.
 - Library shows two or three columns, wide pictures stay inside their cards, and DMG and MP4 files show their own type.
 - Do not put a wrapping `Layout` in the main window: its smallest size is very tall, and it broke the window in a test.
+
+**Installer**
+- The release script uses the saved window layout `Docs/brand/installer-layout.dsstore`. Finder mixed up two disks named Dowse when an older installer was open.
+
+**Release**
+- `Dowse-1.1.1.dmg`, build 124, SHA-256 `853d868769de797344494f57c8557d55dd6acc1bb24e49081ede1a242113d817`. Apple accepted the app and the DMG.
+- Checked in the final file: approval on both, all three programs hold both chip types, and `dowse-server` and `dowse-mcp` start on each. The live download matches the original.
+- Tests: see [AGENTS.md](../AGENTS.md), section 7. Not checked: real Intel Mac, the owner's real library.
 
 ## Version 1.1.0 (`v1.1`), released 2026-12-26
 

@@ -5,7 +5,7 @@ Run this checklist on a real Intel Mac running **macOS 15** or newer. Rosetta on
 Use a small folder of **made-up test files** (for example one PDF, one note, one screenshot, and one short audio clip).
 
 ## 1. Install and open (2 min)
-- [ ] Open `Dowse-1.1.0.dmg` and drag **Dowse** to **Applications**.
+- [ ] Open `Dowse-1.1.1.dmg` and drag **Dowse** to **Applications**.
 - [ ] Open **Dowse** from Applications.
 - [ ] Confirm there is no "Wrong architecture" or Rosetta prompt.
 - [ ] Check **Activity Monitor → Kind**: **Dowse** (and `dowse-server` / `dowse-mcp` if running) should say **Intel**.
