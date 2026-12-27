@@ -10,7 +10,7 @@ Dowse is a free, open-source app for Mac, with companion apps for iPhone and And
 
 | App | Version | Needs |
 | --- | --- | --- |
-| Mac | 1.1.1 | macOS 15 or later, on an Apple chip or Intel |
+| Mac | 1.1.2 | macOS 15 or later, on an Apple chip or Intel |
 | iPhone | 1.0.0 | iOS 17 or later, through TestFlight |
 | Android | 1.0.0 | Android 8 or later |
 

@@ -5,13 +5,18 @@ Living log of code changes, commits, verification results, and open items.
 
 Folders, branches, open work and the release state are in [AGENTS.md](../AGENTS.md), sections 0 and 10.
 
-## Not released yet
+## Version 1.1.2 , released 2026-12-28
+
+Mac only. No database change.
 
 - **Phone access after a restart:** the switch "Keep phone access on" was saved but never read when Dowse opened, so phones could not connect until someone turned it off and on. `applicationDidFinishLaunching` now calls `CompanionServerController.startIfKeptOn()`.
 - A Debug run with `--storage-root` now gives its phone server port 18942 and folders inside that root, so it never uses the real data.
 - New test target `AppTests`, which can test code in `App/`.
 - Checked by opening a test copy of the app with made-up data: with the switch on, the phone server answered; with it off, it did not start; it stopped when the app closed. No real phone was used.
-- Tests: 262 of 264 passed while other programs kept three processor cores busy. The two failures were speed limits (registering 10,000 files, hybrid search). `Engine/` did not change.
+- Tests: all 264 passed on an Apple chip. On Intel under Rosetta 262 of 264 passed. The two failures were speed limits, the same two as before: 10,000 files in 2.26 s against 2 s, and search at 58 ms against 35 ms.
+- `Dowse-1.1.2.dmg`, build 132, commit `4dcf968`, SHA-256 `e3fae48bf8b62f0b7638007288988c87262f6b0d5ae67d16e5a3cd39fcc63d8f`. Apple accepted the app and the DMG. The app holds the licence notices.
+- Checked in the final file: approval on both, all three programs hold both chip types, and `dowse-server` and `dowse-mcp` start on each. The live download matches the original.
+- Not checked: a real phone, a real Intel Mac, and the final app's window with the owner's data.
 - Still open: connecting a phone does not turn the switch on, and the switch is off at first. So after a restart, phones connect only for people who turned it on under Advanced.
 
 ## Project tidy-up, 2026-12-27

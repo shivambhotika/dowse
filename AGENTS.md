@@ -1,6 +1,6 @@
 # Dowse: project guide for agents and contributors (`AGENTS.md`)
 
-Read this first. It is the single up-to-date description of **Dowse** (`github.com/shivambhotika/dowse`): what it is, what has shipped, where the code is, what must not break, how to test, how to release and what is left. Last checked against the code on **2026-12-26**, at version **1.1.0**.
+Read this first. It is the single up-to-date description of **Dowse** (`github.com/shivambhotika/dowse`): what it is, what has shipped, where the code is, what must not break, how to test, how to release and what is left. Last checked against the code on **2026-12-28**, at version **1.1.2**.
 
 If another document disagrees with this one, trust this one, then the code. Section 12 says which documents are current and which are only history.
 
@@ -10,9 +10,9 @@ If another document disagrees with this one, trust this one, then the code. Sect
 
 ### What has shipped
 
-| App | Version | How people get it | State on 2026-12-27 |
+| App | Version | How people get it | State on 2026-12-28 |
 | --- | --- | --- | --- |
-| Mac | **1.1.1** (build 124), one file for Apple chips and Intel, macOS 15+ | DMG on https://dowse-mac.vercel.app | Live, signed and approved by Apple |
+| Mac | **1.1.2** (build 132), one file for Apple chips and Intel, macOS 15+ | DMG on https://dowse-mac.vercel.app | Live, signed and approved by Apple |
 | iPhone | 1.0.0 (build 118), iOS 17+, iPhone only | TestFlight, public link on the website | Live. The build stops working about 2027-03-25, so a newer one is needed before then |
 | Android | 1.0.0 (code 1), Android 8+ | APK on the website | Live. Not tried on a real phone by us |
 
@@ -30,7 +30,7 @@ One folder, one branch: `~/Developer/dowse`, branch `main`, the same as `github.
 | `website/` | https://dowse-mac.vercel.app |
 | `Docs/` | Current guides. `Docs/history/` holds old plans, reports and prompts |
 | `private/` | The owner's plans for later versions. Git ignores it, so it is never uploaded |
-| Tags `v1.0.0`, `v1.1.1` | The code of those releases |
+| Tags `v1.0.0`, `v1.1.1`, `v1.1.2` | The code of those releases |
 
 The project was called "Local Mac Brain" at first, and its folder and repository were `local-mac-brain` until 2026-12-27. On that day the history was rewritten to remove private details from an old test, so commit ids from before then no longer match. The old history is in `~/Developer/Dowse-Release/backup-2026-12-27/`. **Never push that backup.**
 
@@ -287,12 +287,12 @@ cd "$REPO/Companion/Android" && \
   ./gradlew --no-daemon testDebugUnitTest assembleDebug
 ```
 
-### Last results (2026-12-27, `905819f`)
+### Last results (2026-12-28, `4dcf968`)
 
 | Check | Result |
 | --- | --- |
-| Apple chip, all 262 tests | On a quiet Mac all passed. On 2026-12-27 all 262 passed again after the project tidy-up. Speed tests can go over their limits while the installed Dowse is indexing |
-| Intel under Rosetta, all tests | 260 of 262. The two failures were speed. On its own, search was still over: 51 ms against 35 ms |
+| Apple chip, all 264 tests | All passed on a quiet Mac. Speed tests can go over their limits while other programs are busy |
+| Intel under Rosetta, all tests | 262 of 264. The two failures were speed: 10,000 files in 2.26 s against 2 s, and search at 58 ms against 35 ms |
 | Intel, phone server, upgrade and wording tests again (`8013f22`) | 10 of 10, using the Intel server |
 | Search speed on the test set, Apple chip | p50 22.8 ms, p95 24.0 ms |
 | Phone apps | Not rebuilt for 1.1. Android last had 17 of 17 tests passing for 1.0 |
@@ -322,7 +322,7 @@ The quality test set last gave: right file in the top five 187 of 200, right cit
 
 | Thing | Place |
 | --- | --- |
-| Approved Mac files | `~/Developer/Dowse-Release/final/`. `Dowse-1.1.1.dmg` is 22,024,398 bytes, SHA-256 `853d868769de797344494f57c8557d55dd6acc1bb24e49081ede1a242113d817`. `Dowse-1.1.0.dmg` is 20,846,296 bytes, SHA-256 `d2f448b3f2a132cba3d13f318db34bba9cb3be9f414fdc63817df9869a356f13` |
+| Approved Mac files | `~/Developer/Dowse-Release/final/`. `Dowse-1.1.2.dmg` is 22,029,248 bytes, SHA-256 `e3fae48bf8b62f0b7638007288988c87262f6b0d5ae67d16e5a3cd39fcc63d8f`. `Dowse-1.1.1.dmg` is 22,024,398 bytes, SHA-256 `853d868769de797344494f57c8557d55dd6acc1bb24e49081ede1a242113d817`. `Dowse-1.1.0.dmg` is 20,846,296 bytes, SHA-256 `d2f448b3f2a132cba3d13f318db34bba9cb3be9f414fdc63817df9869a356f13` |
 | Not approved, never publish | the older `Dowse-1.0.0-arm64.dmg` directly in `~/Developer/Dowse-Release/` |
 | Mac signing certificate | login Keychain, "Developer ID Application", team `24Z2B23848`, ends 2028-01-24 |
 | Apple notary login | Keychain profile `dowse-notary` |
@@ -345,6 +345,9 @@ Never sign with the certificate "Apple Distribution: another developer". It belo
 
 ## 10. What is not done
 
+**Phone access**
+- Since 1.1.2 it comes back when Dowse opens, but only if "Keep phone access on" (Settings, Phone, Advanced) is on. That switch is off at first, and connecting a phone does not turn it on. Not tried with a real phone.
+
 **Not checked in 1.1.1**
 - The speed fixes were measured on made-up libraries, not on the owner's real files. The first start after an update can still be busy while `dowse-server` finishes its one-time work.
 - The real sidebar was not seen, because the test renderer draws it as a white block.
@@ -360,7 +363,7 @@ Never sign with the certificate "Apple Distribution: another developer". It belo
 - `GlassFolder` tiles are in `DesignSystem/Shared` but the Library does not use them.
 
 **Licences**
-- The licence notices of other people's code are on the website and in the repository. The Mac app gets its own copy from the next release (the release script now adds it). The Android app does not show them yet.
+- The licence notices of other people's code are on the website and in the repository. The Mac app has its own copy since 1.1.2. The Android app does not show them yet.
 
 **Other gaps**
 - iPad and Android tablets are not supported.
