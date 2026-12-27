@@ -22,7 +22,7 @@ The scripts do the work. The steps marked **You** need your Apple account, so on
 1. Raise the version in `scripts/release-notarize.sh` (`VERSION`), `project.yml` and `DowseMCP/main.swift`.
 2. Run all tests on both chip types ([AGENTS.md](../AGENTS.md), section 7), then commit. The script refuses to run with uncommitted changes.
 3. Check there is at least 3 GB free: `df -h /System/Volumes/Data`.
-4. Build it. Allow Terminal to control Finder if macOS asks, because Finder arranges the DMG window.
+4. Build it. The look of the DMG window is saved in `Docs/brand/installer-layout.dsstore`.
 
 ```bash
 RELEASE_DIR="$HOME/Developer/Dowse-Release/final" IDENTITY="Developer ID Application: Your Name (TEAMID)" ./scripts/release-notarize.sh release

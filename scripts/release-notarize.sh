@@ -39,12 +39,7 @@ case "$MODE" in
 esac
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/dowse-dmg.XXXXXX")"
-MOUNT=""
-cleanup() {
-  [ -z "$MOUNT" ] || hdiutil detach "$MOUNT" -quiet || true
-  rm -rf "$WORK"
-}
-trap cleanup EXIT
+trap 'rm -rf "$WORK"' EXIT
 
 STAGE="$WORK/stage"
 APP="$STAGE/Dowse.app"
@@ -119,42 +114,11 @@ ln -s /Applications "$STAGE/Applications"
 mkdir "$STAGE/.background"
 tiffutil -cathidpicheck Docs/brand/installer-background.png Docs/brand/installer-background@2x.png \
   -out "$STAGE/.background/background.tiff" 2> /dev/null
-hdiutil create -quiet -volname "Dowse" -srcfolder "$STAGE" -fs HFS+ -format UDRW "$WORK/rw.dmg"
-MOUNT="$WORK/mount"
-mkdir "$MOUNT"
-hdiutil attach -quiet -nobrowse -mountpoint "$MOUNT" "$WORK/rw.dmg"
-# Finder places the icons. If macOS does not allow it, the DMG still works without the picture.
-if ! osascript - "$MOUNT" <<'OSA'
-on run argv
-  set theFolder to POSIX file (item 1 of argv) as alias
-  tell application "Finder"
-    open theFolder
-    set theWindow to container window of theFolder
-    set current view of theWindow to icon view
-    set toolbar visible of theWindow to false
-    set statusbar visible of theWindow to false
-    set bounds of theWindow to {200, 160, 800, 588}
-    set theOptions to icon view options of theWindow
-    set arrangement of theOptions to not arranged
-    set icon size of theOptions to 112
-    set background picture of theOptions to file ".background:background.tiff" of theFolder
-    set position of item "Dowse.app" of theFolder to {150, 190}
-    set position of item "Applications" of theFolder to {450, 190}
-    update theFolder without registering applications
-    delay 1
-    close theWindow
-  end tell
-end run
-OSA
-then
-  echo "   Finder could not arrange the window. The DMG will look plain."
-  [ "$MODE" = test ] || { echo "Allow Terminal to control Finder in System Settings, then run this again." >&2; exit 1; }
-fi
-sync
-hdiutil detach "$MOUNT" -quiet
-MOUNT=""
+# The saved window layout: size, icon places and picture. Finder is not asked to do it, because it mixes
+# up two disks with the same name when an older Dowse installer is still open on this Mac.
+cp Docs/brand/installer-layout.dsstore "$STAGE/.DS_Store"
 rm -f "$DMG"
-hdiutil convert -quiet "$WORK/rw.dmg" -format ULFO -o "$DMG"
+hdiutil create -quiet -volname "Dowse" -srcfolder "$STAGE" -fs HFS+ -format ULFO "$DMG"
 
 if [ "$MODE" = release ]; then
   codesign --force --timestamp --sign "$IDENTITY" "$DMG"
