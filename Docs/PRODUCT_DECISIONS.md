@@ -1,11 +1,11 @@
 # Dowse — Product decisions (Dec 2026)
 
-These settle the open questions from the Milestone 1 review. Where this file and `PRD.md` / `SPEC.md` disagree, this file wins. Fold its content into those files when convenient.
+These settle the open questions from the Milestone 1 review. Where this file and `history/PRD.md` / `history/SPEC.md` disagree, this file wins. Fold its content into those files when convenient.
 
 ## 1. Name and identity
 - The product is **Dowse**. Rename everything user-facing, the bundle, the targets where it is cheap, and the README.
 - Bundle ID: `com.dowsemac.Dowse` (placeholder until the domain is bought; it is easy to change before the first public release).
-- The repo folder can stay `local-mac-brain` for now.
+- The repo folder and GitHub project are named `dowse` since 2026-12-27.
 - A trademark check is still to do (owner: Shivam) before public launch.
 
 ## 2. Positioning

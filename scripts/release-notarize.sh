@@ -91,6 +91,7 @@ for needed in Assets.car AppIcon.icns; do
 done
 /usr/libexec/PlistBuddy -c "Print :CFBundleIconName" "$PLIST" > /dev/null || { echo "Info.plist does not name the icon" >&2; exit 1; }
 cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
+cp THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/THIRD_PARTY_NOTICES.txt"
 
 echo "==> Signing"
 # The two helper programs first, the app last. The app's signature covers them.

@@ -15,16 +15,16 @@ Branch: `round-2` (not pushed, no PR opened, `~/Developer/Dowse-Release` untouch
 
 | Phase | Item | Status | How to reach it | Commit | Proof |
 | --- | --- | --- | --- | --- | --- |
-| 0 | Commit `HELIUM_PROMPT_3.md`, verify baseline tests, confirm `FixtureCapture.swift` uses temp dir | **Done** | Repo root | `733b37e` | `FixtureCapture.swift:591` uses `temporaryDirectory`; 196-test suite passes |
-| 1.1 | iOS Scan button checks `isSupported` + requests `AVCaptureDevice` permission + Open Settings on denied | **Partly done** | iOS Welcome → **Scan QR Code** | `6310f28` | Builds cleanly for Simulator; real camera scan requires physical iPhone |
-| 1.2 | iOS Settings opens from Search gear icon; Disconnect available | **Done** | iOS Search → gear icon | `6310f28` | Built for Simulator (`** BUILD SUCCEEDED **`) |
-| 1.3 | Android `dowse://pair` dialog **Connect** really pairs via `pairWithSecret` | **Partly done** | Open `dowse://pair` link on Android | `6310f28` | Builds cleanly (`BUILD SUCCESSFUL in 10s`); emulator deep-link run pending |
-| 1.4 | Mac Inbox **Connect** opens sheet with `PhonePairingView` | **Done** | Main window → Inbox → **Connect** | `6310f28` | Verified button rendered in `Docs/design/round-3/main-window-dark.png` & `main-window-light.png` |
-| 1.5 | Mac MCP failed approvals show red error icon/text via `isErrorStatus` | **Done** | Settings → Agents → Approve | `6310f28` | `App/SettingsViews.swift` |
-| 1.6 | `DatedFactStore.refreshAll` stops if a batch makes no progress | **Done** | Background after launch | `6310f28` | `Phase6DatedFactsTests` (`14/14` targeted run passed) |
-| 1.7 | `GET /api/proactive` sends grouped `overdue`/`next30Days`/`later` + `friendlyLocation` | **Done** | Companion server API | `6310f28` | `DowseServer/CompanionServer.swift` |
-| 2.1–2.4 | `LiveCleanupView` shows `CleanupSafety` verdicts + **Why?** disclosure; Select All skips `Keep`; Settings → Folders has Protected Folders, cooldown picker, Reset Suggestions, Run Setup Again, Copy Diagnostics | **Done** | Cleanup tab; Settings → Folders | `c92c816` | Wired in `App/` (verified by grep); `Phase5SaferCleanupTests` passed |
-| 3.1–3.3 | `LibraryBrowserView` wires `CollectionStore` (+ New / Delete) & `FileShelfStore` (`N files on shelf`); `InboxView` wires `RuleSuggestionEngine`; server adds `GET /api/collections/items` | **Partly done** | Library toolbar; Inbox | `d96837f` | Wired in `App/` (verified by grep); `Phase6OrganiseTests` passed; `Library` screenshot & `shelf Move/Zip` Do-editor actions pending |
+| 0 | Commit `HELIUM_PROMPT_3.md`, verify baseline tests, confirm `FixtureCapture.swift` uses temp dir | **Done** | Repo root | `d4b6444` | `FixtureCapture.swift:591` uses `temporaryDirectory`; 196-test suite passes |
+| 1.1 | iOS Scan button checks `isSupported` + requests `AVCaptureDevice` permission + Open Settings on denied | **Partly done** | iOS Welcome → **Scan QR Code** | `246f8ab` | Builds cleanly for Simulator; real camera scan requires physical iPhone |
+| 1.2 | iOS Settings opens from Search gear icon; Disconnect available | **Done** | iOS Search → gear icon | `246f8ab` | Built for Simulator (`** BUILD SUCCEEDED **`) |
+| 1.3 | Android `dowse://pair` dialog **Connect** really pairs via `pairWithSecret` | **Partly done** | Open `dowse://pair` link on Android | `246f8ab` | Builds cleanly (`BUILD SUCCESSFUL in 10s`); emulator deep-link run pending |
+| 1.4 | Mac Inbox **Connect** opens sheet with `PhonePairingView` | **Done** | Main window → Inbox → **Connect** | `246f8ab` | Verified button rendered in `Docs/design/round-3/main-window-dark.png` & `main-window-light.png` |
+| 1.5 | Mac MCP failed approvals show red error icon/text via `isErrorStatus` | **Done** | Settings → Agents → Approve | `246f8ab` | `App/SettingsViews.swift` |
+| 1.6 | `DatedFactStore.refreshAll` stops if a batch makes no progress | **Done** | Background after launch | `246f8ab` | `Phase6DatedFactsTests` (`14/14` targeted run passed) |
+| 1.7 | `GET /api/proactive` sends grouped `overdue`/`next30Days`/`later` + `friendlyLocation` | **Done** | Companion server API | `246f8ab` | `DowseServer/CompanionServer.swift` |
+| 2.1–2.4 | `LiveCleanupView` shows `CleanupSafety` verdicts + **Why?** disclosure; Select All skips `Keep`; Settings → Folders has Protected Folders, cooldown picker, Reset Suggestions, Run Setup Again, Copy Diagnostics | **Done** | Cleanup tab; Settings → Folders | `cbdf513` | Wired in `App/` (verified by grep); `Phase5SaferCleanupTests` passed |
+| 3.1–3.3 | `LibraryBrowserView` wires `CollectionStore` (+ New / Delete) & `FileShelfStore` (`N files on shelf`); `InboxView` wires `RuleSuggestionEngine`; server adds `GET /api/collections/items` | **Partly done** | Library toolbar; Inbox | `f0b2463` | Wired in `App/` (verified by grep); `Phase6OrganiseTests` passed; `Library` screenshot & `shelf Move/Zip` Do-editor actions pending |
 | 8 | All 5 stores referenced in `App/` + full Swift suite + Release builds + Mac screenshots | **Done** | — | this commit | See Section 2 below |
 
 ## 2. Exact Test and Build Results

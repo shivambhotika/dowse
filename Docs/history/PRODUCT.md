@@ -208,7 +208,7 @@ Design the iOS companion as a **fast, calm, read-only remote window into your ow
 
 For the full engineering, database schema, REST API, build/test commands, and invariants map, read **[AGENTS.md](../AGENTS.md)** at the repository root.
 
-Summary of what is live and verified on `milestone-3-index-models` (through `537e116`):
+Summary of what is live and verified on `milestone-3-index-models` (through `9362b1e`):
 - **Unified Search & Semantic Intelligence:** Single engine (`Engine/Search/UnifiedSearch.swift`) powering Mac, phone API, and MCP — CamelCase/underscore tokenization, spelling variants, FTS5 explicit `AND`, concept synonym graph (`my bank proof`, `my kyc docs`, `tax filing`, `password recovery`), `file_entities` (`gstin`, `ifsc`, vendors, printed dates), `QueryRewriter`, `PersonalMemoryStore` (30-day half-life), `TwoStageReranker`, and calibrated cosine gate (`CoreMLEmbeddingProvider` auto-loads `.mlmodelc` when present).
 - **Multimodal & Proactive Engine:** One-pass Vision OCR (`automaticallyDetectsLanguage`, reading-order sort, QR/barcodes, EXIF, `OCRHighlightBox` for highlighting), scanned-PDF OCR fallback (`PDFExtractor`), `VNGenerateImageFeaturePrintRequest` visual duplicate clustering (`VisualTagger` + `ProactiveEngine`), on-device `MediaTranscriber` (`SFSpeechRecognizer`), Inbox triage, and Document Radar.
 - **Database & Reliability:** SQLite + WAL + `sqlite-vec` (`schema-v1`..`schema-v6-icloud-cache`), `busyMode = .timeout(10.0)` and guarded `PRAGMA auto_vacuum` for lock-free simultaneous startup across `Dowse.app`, `dowse-server`, and `dowse-mcp`.

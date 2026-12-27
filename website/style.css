@@ -115,3 +115,4 @@ footer{padding-block:20px;font-size:15px;color:var(--dim);border-top:1px solid v
 .stage{margin-inline:-20px}.stage::before{border-radius:0}.phones{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none;padding-inline:calc(50% - 125px)}.phones li{flex:0 0 250px;scroll-snap-align:center}
 details p{padding-right:24px}footer span{flex-basis:100%;order:9}}
 @media(hover:none){.field kbd{display:none}}.page p{text-wrap:pretty}
+.page ul{margin:20px 0 28px;padding-left:20px;color:#cbc8c1;display:grid;gap:8px}.page details{margin-top:12px}.page pre{margin:0;padding:0 24px 22px;font:13px/1.55 ui-monospace,Menlo,monospace;color:#cbc8c1;white-space:pre-wrap;overflow-wrap:anywhere}

@@ -12,7 +12,7 @@ Live local-first companion apps connecting **iPhone** and **Android** directly t
   - **Ask:** Grounded citation-backed answers using `fileID` on sources + tappable closest files.
   - **Vault (`EssentialsVault.swift`):** Face ID / Touch ID / passcode lock (`LocalAuthentication`), `FileProtectionType.completeUnlessOpen` offline cache, saves **only** user-selected files.
   - **Pairing:** QR scanner (`DataScanner`/`AVFoundation`) + two-step manual fingerprint confirmation, using `sensoryFeedback`.
-  - **Legacy cleanup:** Unused demo files `DowseCompanion.swift` and `CompanionTools.swift` were removed in `475e4e7`.
+  - **Legacy cleanup:** Unused demo files `DowseCompanion.swift` and `CompanionTools.swift` were removed in `9dfe62b`.
 - **Android (`Companion/Android/`):** Jetpack Compose Material 3 app (`com.dowsemac.companion`).
   - **Security:** Pinned HTTPS `SSLContext`, Android Keystore-backed token store, encrypted `VaultStore` (`AES-256`), `FileProvider` restricted to `cacheDir/shared_files`.
   - **Screens:** `HomeScreen`, `SearchScreen`, `AskScreen`, `VaultScreen`, `PairingScreen`, `QrScannerScreen` (CameraX + ZXing on-device, no ML Kit), `SettingsScreen`.

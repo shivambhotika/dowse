@@ -42,7 +42,7 @@ spctl --assess --type execute --verbose /Volumes/Dowse/Dowse.app
 
 The first must say `x86_64 arm64`. The second must say `accepted` and `Notarized Developer ID`.
 
-Put it on the website, from the website folder (`~/Developer/local-mac-brain/website`). Always give the full path, because an old DMG that Apple did not approve is also in `~/Developer/Dowse-Release`:
+Put it on the website, from the website folder (`~/Developer/dowse/website`). Always give the full path, because an old DMG that Apple did not approve is also in `~/Developer/Dowse-Release`:
 
 ```bash
 ./publish.sh mac "$HOME/Developer/Dowse-Release/final/Dowse-1.1.1.dmg"

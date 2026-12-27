@@ -4,7 +4,7 @@ Everything here matches what version 1.0.0 does today. The pictures beside this 
 
 ## Same for every store
 
-- Support link: https://github.com/shivambhotika/local-mac-brain/issues
+- Support link: https://github.com/shivambhotika/dowse/issues
 - Privacy link: https://dowse-mac.vercel.app/privacy.html
 - Website: https://dowse-mac.vercel.app/
 - Price: free

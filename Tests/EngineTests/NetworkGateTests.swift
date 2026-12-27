@@ -232,7 +232,7 @@ func fileSchemeReadsBypassGate() async throws {
 @Test("Network off switch persists through the state callback")
 func networkSwitchPersists() async throws {
     let workspace = FileManager.default.temporaryDirectory
-        .appendingPathComponent("local-mac-brain-tests-\(UUID().uuidString)", isDirectory: true)
+        .appendingPathComponent("dowse-tests-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: workspace) }
 

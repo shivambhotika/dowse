@@ -6,19 +6,19 @@ Branch: `round-2` (not pushed, no PR opened, `~/Developer/Dowse-Release` untouch
 
 | Phase | Item | Status | Commit | Evidence |
 | --- | --- | --- | --- | --- |
-| 0 | Start on `finish-remaining`, verify 188 baseline tests, branch `round-2`, commit prompt files | **Done** | `de5b245` | `188/188` tests in 29 suites (`29.112s`) |
-| 1.1 | Failed agent move keeps the proposal and shows why (disable Approve while running) | **Done** | `ba7e956` | `App/SettingsViews.swift` (`MCPSettingsTab.approve`) |
-| 1.2 | 1,000-file date scan reaches oldest expiry date (`schema-v8-dated-fact-scans`) | **Done** | `ba7e956` | `Phase6DatedFactsTests.thousandFileScanReachesOldest` (`0.431s`) |
-| 1.3 | Real server pairs by QR secret and by 6-digit code over HTTPS; manual fingerprint probe | **Done** | `ba7e956` | Automated Python HTTPS test (`QR Phone` + `Code Phone` OK) |
-| 2 | iOS `MobileTheme`, `PairingWelcomeView`, in-app `VisionKit` QR scanner, two-step manual pairing, 3-tab shell (`Search`/`Ask`/`Vault`) | **Partly done** | `042f977` | Simulator build succeeded (`CODE_SIGNING_ALLOWED=NO`). Real camera QR scan & Simulator screenshot matrix not yet run. |
-| 3 | Android debug build succeeds with exact command recorded | **Done** | `499229f`, `0387096` | `JAVA_HOME=/opt/homebrew/opt/openjdk@17 ANDROID_HOME=$HOME/Library/Android/sdk ./gradlew :app:assembleDebug --no-daemon` → `BUILD SUCCESSFUL in 14s` |
-| 3 | Android Keystore, pinned HTTPS, two-step manual pairing, `FileProvider`, `dowse://pair` cold/warm, M3 light/dark | **Partly done** | `0387096` | Compiled cleanly; emulator visual & live server interaction tests not yet run. |
+| 0 | Start on `finish-remaining`, verify 188 baseline tests, branch `round-2`, commit prompt files | **Done** | `8e4dd06` | `188/188` tests in 29 suites (`29.112s`) |
+| 1.1 | Failed agent move keeps the proposal and shows why (disable Approve while running) | **Done** | `9867d56` | `App/SettingsViews.swift` (`MCPSettingsTab.approve`) |
+| 1.2 | 1,000-file date scan reaches oldest expiry date (`schema-v8-dated-fact-scans`) | **Done** | `9867d56` | `Phase6DatedFactsTests.thousandFileScanReachesOldest` (`0.431s`) |
+| 1.3 | Real server pairs by QR secret and by 6-digit code over HTTPS; manual fingerprint probe | **Done** | `9867d56` | Automated Python HTTPS test (`QR Phone` + `Code Phone` OK) |
+| 2 | iOS `MobileTheme`, `PairingWelcomeView`, in-app `VisionKit` QR scanner, two-step manual pairing, 3-tab shell (`Search`/`Ask`/`Vault`) | **Partly done** | `d9eb404` | Simulator build succeeded (`CODE_SIGNING_ALLOWED=NO`). Real camera QR scan & Simulator screenshot matrix not yet run. |
+| 3 | Android debug build succeeds with exact command recorded | **Done** | `6b447a6`, `1ca2ef8` | `JAVA_HOME=/opt/homebrew/opt/openjdk@17 ANDROID_HOME=$HOME/Library/Android/sdk ./gradlew :app:assembleDebug --no-daemon` → `BUILD SUCCESSFUL in 14s` |
+| 3 | Android Keystore, pinned HTTPS, two-step manual pairing, `FileProvider`, `dowse://pair` cold/warm, M3 light/dark | **Partly done** | `1ca2ef8` | Compiled cleanly; emulator visual & live server interaction tests not yet run. |
 | 4.1 | First-time setup step-by-step live access check UI | **Not done** | — | Existing `FirstRunContainer` persists step and shows honest `"Will check access"` labels; live per-folder access probe deferred. |
-| 4.2 | `Coming Up` UI at top of Inbox (`Overdue`, `Next 30 days`, `Later`, dismissals) | **Done** | `aaad1d2` | `App/MainWindowViews.swift` (`InboxView.comingUpGroup`), builds cleanly. |
-| 4.3 | Replace last blue `.borderedProminent` buttons in `SettingsViews.swift` + Inbox phone card wording & `Connect` button | **Done** | `aaad1d2` | `App/SettingsViews.swift`, `App/MainWindowViews.swift`. |
-| 5 | `CleanupSafety` verdict rules, hard links, nested protected folders, symlinks, 3-day cooldown, undo learning, Trash wording | **Done** | `8e3567d` | `Phase5SaferCleanupTests` (`4/4` passed in `0.015s`); Trash footer updated. Full per-row `"Why?"` disclosure UI pending. |
-| 6 | Collections (`schema-v9-collections-shelf`), `FileShelfStore`, `RuleSuggestionEngine`, read-only `GET /api/collections` | **Done** | `5c432f8` | `Phase6OrganiseTests` (`3/3` passed in `0.036s`). Sidebar UI wiring pending. |
-| 7 | Authenticated idempotent `POST /api/upload` (100 MB cap, safe names, atomic move, `--inbox-dir`) | **Done** | `933e007` | Live HTTPS test: `401` unauth, `200` create, `200 duplicate:true` replay, `413` oversized. iOS/Android Share extension UI wiring pending. |
+| 4.2 | `Coming Up` UI at top of Inbox (`Overdue`, `Next 30 days`, `Later`, dismissals) | **Done** | `27bc14c` | `App/MainWindowViews.swift` (`InboxView.comingUpGroup`), builds cleanly. |
+| 4.3 | Replace last blue `.borderedProminent` buttons in `SettingsViews.swift` + Inbox phone card wording & `Connect` button | **Done** | `27bc14c` | `App/SettingsViews.swift`, `App/MainWindowViews.swift`. |
+| 5 | `CleanupSafety` verdict rules, hard links, nested protected folders, symlinks, 3-day cooldown, undo learning, Trash wording | **Done** | `0a17ab0` | `Phase5SaferCleanupTests` (`4/4` passed in `0.015s`); Trash footer updated. Full per-row `"Why?"` disclosure UI pending. |
+| 6 | Collections (`schema-v9-collections-shelf`), `FileShelfStore`, `RuleSuggestionEngine`, read-only `GET /api/collections` | **Done** | `97726e0` | `Phase6OrganiseTests` (`3/3` passed in `0.036s`). Sidebar UI wiring pending. |
+| 7 | Authenticated idempotent `POST /api/upload` (100 MB cap, safe names, atomic move, `--inbox-dir`) | **Done** | `0bf0ada` | Live HTTPS test: `401` unauth, `200` create, `200 duplicate:true` replay, `413` oversized. iOS/Android Share extension UI wiring pending. |
 | 8 | Full Swift tests + Release builds (`App`, `dowse-server`, `dowse-mcp`) + iOS + Android builds | **Done** | this commit | See Section 2 below. |
 
 ## 2. Exact Test and Build Results

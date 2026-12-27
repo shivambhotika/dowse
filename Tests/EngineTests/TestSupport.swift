@@ -3,7 +3,7 @@ import Foundation
 
 func withTemporaryWorkspace<T>(_ body: (URL) throws -> T) throws -> T {
     let url = FileManager.default.temporaryDirectory
-        .appendingPathComponent("local-mac-brain-tests-\(UUID().uuidString)", isDirectory: true)
+        .appendingPathComponent("dowse-tests-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     defer {
         try? FileManager.default.removeItem(at: url)

@@ -1,6 +1,6 @@
 # Dowse: project guide for agents and contributors (`AGENTS.md`)
 
-Read this first. It is the single up-to-date description of **Dowse** (`github.com/shivambhotika/local-mac-brain`): what it is, what has shipped, where the code is, what must not break, how to test, how to release and what is left. Last checked against the code on **2026-12-26**, at version **1.1.0**.
+Read this first. It is the single up-to-date description of **Dowse** (`github.com/shivambhotika/dowse`): what it is, what has shipped, where the code is, what must not break, how to test, how to release and what is left. Last checked against the code on **2026-12-26**, at version **1.1.0**.
 
 If another document disagrees with this one, trust this one, then the code. Section 12 says which documents are current and which are only history.
 
@@ -18,20 +18,25 @@ If another document disagrees with this one, trust this one, then the code. Sect
 
 There is no Mac App Store version, no Google Play version and no Homebrew package. The phone apps did not change in 1.1, so they stay at 1.0.0.
 
-### Which folder and branch
+### Where everything is
 
-All of these are worktrees of one repository, so commits made in one are visible in the others.
+One folder, one branch: `~/Developer/dowse`, branch `main`, the same as `github.com/shivambhotika/dowse`. The Mac app, both phone apps, the browser extension, the website and the documents are all in it.
 
-| Folder (under `~/Developer`) | Branch | Use it for |
-| --- | --- | --- |
-| `local-mac-brain-1.1` | `v1.1` | **The current app code.** Start new app work from here |
-| `local-mac-brain-new-look` | `v1` | The 1.0.0 code (`16da663`). Only for fixes to 1.0, which are then brought into `v1.1` |
-| `local-mac-brain` | `round-2` | **The website** (`website/`) and the Gemini prompts. Its app code is OLD and has uncommitted edits that belong to the owner. Do not build, edit or tidy that app code |
-| `local-mac-brain-icons`, `local-mac-brain-dowse-ui` | `app-icons`, `codex/dowse-native-ui` | Finished or dropped side work. Leave alone |
+| Place | What it is |
+| --- | --- |
+| `App`, `AppUI`, `Engine`, `Actions`, `Models`, `DesignSystem`, `CompanionCore` | The Mac app and shared code |
+| `DowseServer`, `DowseMCP` | The two helper programs that ship inside the Mac app |
+| `Companion/` | iPhone app, Android app, browser extension, store text |
+| `website/` | https://dowse-mac.vercel.app |
+| `Docs/` | Current guides. `Docs/history/` holds old plans, reports and prompts |
+| `private/` | The owner's plans for later versions. Git ignores it, so it is never uploaded |
+| Tags `v1.0.0`, `v1.1.1` | The code of those releases |
 
-`~/Desktop/local-mac-brain` is synced by iCloud and breaks git and SwiftPM. Never work there.
+The project was called "Local Mac Brain" at first, and its folder and repository were `local-mac-brain` until 2026-12-27. On that day the history was rewritten to remove private details from an old test, so commit ids from before then no longer match. The old history is in `~/Developer/Dowse-Release/backup-2026-12-27/`. **Never push that backup.**
 
-GitHub has only `main` and the old `milestone-*` branches. `v1`, `v1.1` and `round-2` exist **only on this Mac** until the owner says to push them. Do not push without being asked.
+The repository is **public**. Do not commit real names of files, papers, people or accounts. Use made-up ones.
+
+Keep the project out of Desktop and Documents. iCloud syncs them, which breaks git and SwiftPM.
 
 ### Rules for anyone working here
 
@@ -46,7 +51,7 @@ GitHub has only `main` and the old `milestone-*` branches. `v1`, `v1.1` and `rou
 
 ### Who does what
 
-The owner decides and does anything that needs their Apple account. Gemini (through Google Helium) has built most app features from the `HELIUM_PROMPT_*.md` files. Claude Code has written the prompts, checked the work, built the website and done the signing and releases.
+The owner decides and does anything that needs their Apple account. Gemini (through Google Helium) has built most app features from the prompts in `Docs/history/prompts/`. Claude Code has written the prompts, checked the work, built the website and done the signing and releases.
 
 ---
 
@@ -86,7 +91,7 @@ A free, open-source (MIT), local-first suite — **Mac app**, **companion HTTPS 
    - New database migrations must ALWAYS be appended after `schema-v16-privacy-hardening`. Never edit an existing migration, because it has already run on people's Macs.
    - Upgrades are guarded: a file lock lets one program upgrade at a time, a safety copy (`.pre-upgrade-backup`) is made first, the upgrade does not start if that copy cannot be made, and the copy is deleted after success. `SafeUpgradeTests` covers this.
 7. **Privacy & test isolation:**
-   - Never open, print, move, or screenshot the user's real documents (including `1Password Emergency Kit*.pdf`, `AshaVerma_Aadhar.pdf`, `GSTR3B_*.pdf`, or signing keys).
+   - Never open, print, move, or screenshot the user's real documents (including `1Password Emergency Kit*.pdf`, identity papers, `GSTR3B_*.pdf`, or signing keys).
    - Always test with generated fixtures in temporary directories, a temporary `--support-dir`, and a non-7842 port (e.g. `18942`).
 8. **New files build everywhere:**
    - Any Swift file shared between Mac and iOS lives in `DesignSystem/Shared/` and must compile cleanly under both `Package.swift` and `Companion/iOS/project.yml`.
@@ -141,7 +146,7 @@ A free, open-source (MIT), local-first suite — **Mac app**, **companion HTTPS 
 - **`CompanionCore/`** — Foundation + CryptoKit shared library (`PairingLink`, `PairingManager`, `SessionStore`, `HTTPRequestParser` with **`maxUploadBodyBytes = 1 GB`**, `AddressPicker`).
 - **`DowseServer/` (`dowse-server`)** — Standalone `Network.framework` pinned **HTTPS** server (RSA-2048 cert, `0600` permissions, `--managed` JSON-line control, Bonjour `_dowse._tcp`, chunked `Range` streaming, startup lease + stale `upload-*.tmp` cleanup + legacy `uploads.json` migration, `item_received` JSON-line events).
 - **`DowseMCP/` (`dowse-mcp`)** — Read-only stdio JSON-RPC 2.0 MCP server (`search`, `ask`, `get_file_text`, `list_recent`, `get_project_context`, `propose_move`, `propose_trash`).
-- **`Companion/iOS/DowseMobile/`** — Native SwiftUI iOS app (`com.dowsemac.mobile`, shares `DesignSystem/Shared/`, `sensoryFeedback`, `PrimaryGoldButtonStyle` capsule, `comingUp` cap aligned to `4`). Legacy unused demo files `DowseCompanion.swift` and `CompanionTools.swift` were removed in `475e4e7`.
+- **`Companion/iOS/DowseMobile/`** — Native SwiftUI iOS app (`com.dowsemac.mobile`, shares `DesignSystem/Shared/`, `sensoryFeedback`, `PrimaryGoldButtonStyle` capsule, `comingUp` cap aligned to `4`). Legacy unused demo files `DowseCompanion.swift` and `CompanionTools.swift` were removed in `9dfe62b`.
 - **`Companion/Android/`** — Jetpack Compose Material 3 app (`com.dowsemac.companion`), includes `DowseMotion.kt`, `GlassFolder.kt`, `VaultStore.kt`, `QrScannerScreen.kt`, release R8 (`isMinifyEnabled = true`, `isShrinkResources = true`, `proguard-rules.pro`), vector launcher/art drawables (`dowse_mark.png` deleted in `49af027`).
 - **`Docs/`** — `DESIGN.md`, `V1_REPORT.md` (part-by-part checklist & test results), `CHANGES_LOG.md` (living commit log), `RELEASE_STEPS.md` (user-only steps), `design/v1/` (reference screens, `pictures.png`, ready-made code), `brand/` (installer backgrounds, store icons/banners).
 - **`Actions/`, `Models/`, `Evals/`** — small shared action types, the model provider protocol, and the quality test set (made-up files with known right answers).
@@ -228,9 +233,9 @@ The `version` in `/api/health` is `2.0.0`. That is the version of this interface
 ## 7. Build and test
 
 ```sh
-REPO=$HOME/Developer/local-mac-brain-1.1
-ARM=$HOME/.cache/dowse-11-arm64
-X86=$HOME/.cache/dowse-11-x86_64
+REPO=$HOME/Developer/dowse
+ARM=$HOME/.cache/dowse-build-arm64
+X86=$HOME/.cache/dowse-build-x86_64
 cd "$REPO"
 
 # Apple chip: build and run everything. Run it alone, because some tests measure speed.
@@ -282,13 +287,13 @@ cd "$REPO/Companion/Android" && \
   ./gradlew --no-daemon testDebugUnitTest assembleDebug
 ```
 
-### Last results (2026-12-27, `3de30a1`)
+### Last results (2026-12-27, `905819f`)
 
 | Check | Result |
 | --- | --- |
-| Apple chip, all 262 tests | On a quiet Mac all passed. On 2026-12-27, with the installed Dowse indexing at the same time, one or two speed tests went over their limits in full runs. The same speed tests pass on their own (p50 22.6 ms) |
+| Apple chip, all 262 tests | On a quiet Mac all passed. On 2026-12-27 all 262 passed again after the project tidy-up. Speed tests can go over their limits while the installed Dowse is indexing |
 | Intel under Rosetta, all tests | 260 of 262. The two failures were speed. On its own, search was still over: 51 ms against 35 ms |
-| Intel, phone server, upgrade and wording tests again (`6e43e5b`) | 10 of 10, using the Intel server |
+| Intel, phone server, upgrade and wording tests again (`8013f22`) | 10 of 10, using the Intel server |
 | Search speed on the test set, Apple chip | p50 22.8 ms, p95 24.0 ms |
 | Phone apps | Not rebuilt for 1.1. Android last had 17 of 17 tests passing for 1.0 |
 
@@ -330,7 +335,7 @@ Never sign with the certificate "Apple Distribution: another developer". It belo
 
 ## 9. Website
 
-- Live at https://dowse-mac.vercel.app, hosted on Vercel. Plain HTML, CSS and JavaScript in `~/Developer/local-mac-brain/website` (branch `round-2`). There is no build step.
+- Live at https://dowse-mac.vercel.app, hosted on Vercel. Plain HTML, CSS and JavaScript in `website/`. There is no build step.
 - `site.js` starts with `LINKS`. An empty link shows "Coming soon". Do not edit it by hand: `publish.sh` checks that Apple approved a DMG, or that an APK has the real key, before it copies the file and sets the link.
 - `vercel.json` sets a strict content policy, so nothing can load from another site.
 - After every deploy, download the file from the live site and compare its SHA-256 with the original.
@@ -354,6 +359,9 @@ Never sign with the certificate "Apple Distribution: another developer". It belo
 - Phone uploads, folder lists and thumbnails: the server has them, the phone apps do not use them.
 - `GlassFolder` tiles are in `DesignSystem/Shared` but the Library does not use them.
 
+**Licences**
+- The licence notices of other people's code are on the website and in the repository. The Mac app gets its own copy from the next release (the release script now adds it). The Android app does not show them yet.
+
 **Other gaps**
 - iPad and Android tablets are not supported.
 - Real iPhone and Android phones have not been through a full walk: connect, search, ask, open a file, save to the Vault, open it offline.
@@ -370,7 +378,7 @@ Never sign with the certificate "Apple Distribution: another developer". It belo
 The owner's order, decided on 2026-12-25: first cover more devices without losing features, then version 1.5.
 
 1. Finish 1.0 and 1.1: try every app on real devices. The iPhone public link opened on 2026-12-27.
-2. iPad and Android tablets: written up in `TABLETS_LATER.md` (in the `local-mac-brain` folder). Not scheduled.
+2. iPad and Android tablets: written up in `private/TABLETS_LATER.md` (on the owner's Mac only). Not scheduled.
 3. **1.5:** Share to Dowse from the phone, better file names, glass folders, more features and a proper redesign.
 4. Windows and Linux: not decided.
 
@@ -384,13 +392,15 @@ A TestFlight build stops working 90 days after upload, so build 118 needs a newe
 | --- | --- |
 | `AGENTS.md` (this file) | Current. Update it with every release |
 | [README.md](README.md) | Current, short, for visitors |
+| [CHANGELOG.md](CHANGELOG.md), [PRIVACY.md](PRIVACY.md), [SECURITY.md](SECURITY.md), [CONTRIBUTING.md](CONTRIBUTING.md) | Current, for the public |
+| [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | Current. Update it, and `website/licenses.html`, whenever a library is added or removed |
 | [Docs/RELEASE_STEPS.md](Docs/RELEASE_STEPS.md) | Current |
 | [Docs/INTEL_TEST.md](Docs/INTEL_TEST.md) | Current |
 | [Docs/CHANGES_LOG.md](Docs/CHANGES_LOG.md) | Current log of commits, newest first |
 | [Companion/README.md](Companion/README.md) | Good for phone and server details |
 | [Docs/DESIGN.md](Docs/DESIGN.md), `Docs/design/v1/` | The intended look. Not every screen has it yet |
 | [Docs/DECISIONS.md](Docs/DECISIONS.md), [Docs/PRODUCT_DECISIONS.md](Docs/PRODUCT_DECISIONS.md) | Why things are the way they are |
-| `Docs/PRD.md`, `Docs/SPEC.md`, `Docs/PRODUCT.md`, `Docs/BUGS.md` | History. Early plans, not a list of what exists |
-| `Docs/V1_REPORT.md`, `Docs/ROUND_*_REPORT.md`, `HELIUM_PROMPT_*.md`, `DEVIN_PROMPT*.md` | History. Old reports and instructions. Do not follow them as tasks |
+| `Docs/history/PRD.md`, `SPEC.md`, `PRODUCT.md`, `BUGS.md` | History. Early plans, not a list of what exists |
+| `Docs/history/V1_REPORT.md`, `ROUND_*_REPORT.md`, `prompts/` | History. Old reports and instructions. Do not follow them as tasks |
 
 **After any change:** add the commit, what changed, how it was checked and what was not checked to [Docs/CHANGES_LOG.md](Docs/CHANGES_LOG.md). After a release, also update sections 0, 7 and 10 here.

@@ -12,7 +12,7 @@
 |---|---|---|---|---|---|
 | 1 | Check free disk space | Done | Ran `df -h ~` | **9.6 GiB free** (`191Gi / 228Gi`, 96%) — above 3 GB threshold | `df -h ~` output |
 | 2 | Commit artwork in `local-mac-brain-icons` on `app-icons` | Done | `git add --sparse -A && git commit` | Committed 186 files (`dowse_mark.png` deleted as planned) | `49af027` (`app-icons`) |
-| 3 | Create `v1` branch from `new-look` and cherry-pick `app-icons` | Done | `git checkout -b v1 && git cherry-pick 49af027` | Cherry-picked cleanly with zero conflicts | `4df2a8e` (`v1`) |
+| 3 | Create `v1` branch from `new-look` and cherry-pick `app-icons` | Done | `git checkout -b v1 && git cherry-pick 49af027` | Cherry-picked cleanly with zero conflicts | `a69bc6a` (`v1`) |
 | 4 | Baseline build and tests on Mac, iOS, and Android | Done | Ran `swift build` + `swift test`, `xcodegen` + `xcodebuild build`, `./gradlew testDebugUnitTest assembleDebug` | Mac: 223/224 → fixed `file_entities` `id` typo in `StepAReviewTests.swift`, re-ran test (1/1 passed); iOS: `BUILD SUCCEEDED`; Android: `BUILD SUCCESSFUL` (17/17 tests) | This report |
 | 5 | Read Apple's Liquid Glass guides (SwiftUI & AppKit) | Done | Read both guides under `AdditionalDocumentation/` | Reviewed `glassEffect`, `GlassEffectContainer`, `NSGlassEffectView`, `NSGlassEffectContainerView` | Read in full |
 | 6 | Check icons & `Assets.car` / `ArtWelcome` / `MenuBarGlyph` in release `.app` | Not checked | Searched `scripts/release-notarize.sh` | Script does not compile `Assets.car` with `actool` yet; will fix & verify when packaging unsigned `.app` in Part 12 | `scripts/release-notarize.sh` |
@@ -149,8 +149,8 @@
 |---|---|---|---|---|---|
 | 1 | Remove repeated document title from start of answer | Done | Added `AskEngine.stripLeadingTitle(from:fileName:)` handling markdown heading, ` — `, and `: ` layouts | All 3 layouts stripped; non-matching prefix preserved | `Part10KnownFixesTests.stripsRepeatedTitleThreeLayouts` |
 | 2 | Run unfinished checks from `Docs/CHANGES_LOG.md` | Partly done | Ran full Mac `swift test` (232 tests), iOS `xcodegen` + `xcodebuild build`, Android `testDebugUnitTest` | Audit violations in `ReceivedItemStore.swift` caught and fixed; interactive emulator/simulator visual checks still pending | `Docs/V1_REPORT.md` Part 11 |
-| 3 | Remove unused legacy iOS demo files | Done | Removed `Companion/iOS/DowseCompanion.swift` and `Companion/iOS/CompanionTools.swift` in a separate commit | Zero references anywhere in codebase | `475e4e7` |
-| 4 | `/api/capture` uses `inboxDir` | Done | Removed shadowing `let inboxDir = ...` line | Uses configured `self.inboxDir` | `56abbcf` |
+| 3 | Remove unused legacy iOS demo files | Done | Removed `Companion/iOS/DowseCompanion.swift` and `Companion/iOS/CompanionTools.swift` in a separate commit | Zero references anywhere in codebase | `9dfe62b` |
+| 4 | `/api/capture` uses `inboxDir` | Done | Removed shadowing `let inboxDir = ...` line | Uses configured `self.inboxDir` | `04a8d92` |
 | 5 | Pluralization / technical word audit | Done | Scanned UI strings for `1 files` / `1 days` / raw counts | No hardcoded `1 files` / `1 days` found | `grep` scan |
 | 6 | VoiceOver / TalkBack labels & focus return audit | Not checked | Needs interactive VoiceOver/TalkBack pass on live devices/simulators | Pending | — |
 
@@ -262,7 +262,7 @@
 | B9 | `FixtureCapture` broken images & `p. 5` vs page `4` mismatch | Partly done | Aligned `SearchPageView.loadMatches()` `matchIndex` to selected hit's `chunkID`/`pageNumber` | Page mismatch fixed in code; `FixtureCapture` real-window capture not replaced/re-run | `App/SearchPageView.swift` |
 
 ### Exact Test & Build Results
-- **B1 BEFORE (`SecretRedactor.swift` at `92f14c9`):** `BEFORE_B1_HELDOUT secrets=3/28 missed=["H01","H02","H04","H05","H06","H07","H08","H09","H10","H11","H12","H13","H14","H15","H16","H17","H18","H19","H20","H22","H23","H24","H26","H27","H28"] ordinary=13/17 failed=["O03","O04","O05","O06"]`.
+- **B1 BEFORE (`SecretRedactor.swift` at `932d763`):** `BEFORE_B1_HELDOUT secrets=3/28 missed=["H01","H02","H04","H05","H06","H07","H08","H09","H10","H11","H12","H13","H14","H15","H16","H17","H18","H19","H20","H22","H23","H24","H26","H27","H28"] ordinary=13/17 failed=["O03","O04","O05","O06"]`.
 - **Full Mac suite (first run after B1–B9):** `243/245` passed (`2` failures: `NetworkGateTests.swift:216` comment wording `"remove "` in `FilePrivacy.swift:381`, and `Step1PrivacyTests.swift:113` cases `[4, 7, 9]`). `hybrid-search-latency p50=32.49ms p95=48.05ms n=50`. Eval harness passed (`search top5=187/200`, `pdf-pages=27/27`, `ask cite=33/35`, `ask-abstain=15/15`, `do=28/30`).
 - **Targeted Mac rerun after fixing those 2 items (`Step1PrivacyTests|Step1BPrivacyRepairTests|NetworkGateTests`):** **`24/24 passed in 0.970s`** (`B1_HELDOUT secrets=28/28 missed=[] ordinary=17/17 failed=[]`, `B1_GENERATED secret=680/680 missedCount=0 ordinaryFailed=0`, `dowse-mcp` stdio & raw DB/`-wal` tests passed).
 - **Android (`./gradlew --no-daemon testDebugUnitTest`):** **`BUILD SUCCESSFUL in 16s`**.

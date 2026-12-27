@@ -2,7 +2,7 @@
 
 Dowse is a keyboard-first Mac utility for finding, understanding, and organizing local files. The companion puts search, evidence, and capture within reach on a phone. The Mac owns the index, the original files, and the decision to change them.
 
-This guide describes the native UI at implementation commit `5c51e93`. [PRODUCT.md](PRODUCT.md) defines the broader product requirements. The current companion builds use a bundled sample library and a local Inbox queue. Live Mac-to-phone pairing, search, and sync are pending.
+This guide describes the native UI at implementation commit `c0ca876`. [PRODUCT.md](history/PRODUCT.md) defines the broader product requirements. The current companion builds use a bundled sample library and a local Inbox queue. Live Mac-to-phone pairing, search, and sync are pending.
 
 - [Mac UI captures](design/native-ui/Dowse-Mac-Preview.jpg)
 - [iOS and Android UI captures](design/native-ui/Dowse-Mobile-Preview.jpg)

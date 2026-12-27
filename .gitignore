@@ -8,3 +8,13 @@ xcuserdata/
 .devin/config.local.json
 # Local native UI preview packages
 /outputs/dowse-native-ui/
+/private/
+/website/.vercel/
+/website/download/
+.ios-build/
+*.p12
+*.p8
+*.jks
+*.keystore
+*.mobileprovision
+.env*

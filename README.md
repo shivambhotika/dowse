@@ -1,10 +1,12 @@
+<p align="center"><img src="website/img/share.png" alt="Dowse" width="720"></p>
+
 # Dowse
 
-A free, open-source, local-first suite for **Mac, iPhone, and Android** that finds anything on your Mac, answers questions with verified citations, keeps folders tidy, and runs file chores safely — all on-device with zero cloud, zero accounts, and zero telemetry.
+Find anything on your Mac by what is inside it. Ask a question and see the page the answer came from. Everything stays on your own devices.
 
-## Get it
+Dowse is a free, open-source app for Mac, with companion apps for iPhone and Android. There is no account, no cloud and no tracking.
 
-Download it from **https://dowse-mac.vercel.app**.
+**[Download Dowse](https://dowse-mac.vercel.app)** · [What changed](CHANGELOG.md) · [Privacy](PRIVACY.md) · [Report a problem](https://github.com/shivambhotika/dowse/issues)
 
 | App | Version | Needs |
 | --- | --- | --- |
@@ -12,37 +14,27 @@ Download it from **https://dowse-mac.vercel.app**.
 | iPhone | 1.0.0 | iOS 17 or later, through TestFlight |
 | Android | 1.0.0 | Android 8 or later |
 
-On Intel Macs, Dowse answers questions by quoting your files, because Apple's on-device AI does not run there. Everything else works the same way.
+## What it does
 
-## Documentation Map
+- **Search** by the words inside papers, notes, pictures and scans, not only by file name. Press `Option Space` from anywhere.
+- **Ask** a question in plain words. Every answer shows the file and page it came from. If your files don't hold the answer, Dowse says so.
+- **Coming Up** shows dates found in your papers, such as when insurance ends or a bill is due.
+- **Clean Up** finds duplicates, old installers and old screenshots. Files only ever go to the Trash.
+- **Do** simple file jobs by typing them. You see what will happen first, and you can undo it.
+- **On your phone,** search your Mac over your own Wi-Fi, and keep important papers in a locked Vault that opens offline.
+- **For AI apps,** an optional read-only helper (`dowse-mcp`) lets tools on your Mac search your files. Private papers stay hidden from it unless you allow them.
 
-- **[AGENTS.md](AGENTS.md)** — Start here. What has shipped, which folder and branch to use, rules, code map, database, privacy, server API, tests, releases, the website and what is left.
-- **[Docs/INTEL_TEST.md](Docs/INTEL_TEST.md)** — 15-minute checklist for a real Intel Mac.
-- **[Docs/CHANGES_LOG.md](Docs/CHANGES_LOG.md)** — Living commit-by-commit change log.
-- **[Docs/DESIGN.md](Docs/DESIGN.md)** — Design system, Liquid Glass, motion timings, glass folders, artwork catalog, and accessibility rules.
-- **[Docs/RELEASE_STEPS.md](Docs/RELEASE_STEPS.md)** — Numbered release, signing, notarization, App Group, and device-testing steps.
-- **[Companion/README.md](Companion/README.md)** — Companion server, iPhone (`DowseMobile`), and Android setup and API overview.
+On Intel Macs, and on macOS before 26, answers quote your files directly, because Apple's on-device AI is not available there.
 
-## What's in it
+## What it can connect to
 
-- **Mac App (Apple chips and Intel, macOS 15+)**
-  - **Tier 0 (`FoundationModels` on macOS 26+, Apple chips only):** On-device Apple Intelligence for grounded `?` Ask and `>` Do parsing, with deterministic extractive fallback on macOS 15+.
-  - **Tier 1 (`NaturalLanguage`):** Crash-safe `NLEmbedding.wordEmbedding` (128-token cap) vectors in `sqlite-vec` (`vec0`), or optional local Core ML `.mlmodelc` weights.
-  - **On-device OCR & Speech:** PDFKit (per-page extraction + scanned-PDF Vision OCR fallback), single-pass Vision OCR (`VNRecognizeTextRequest` + barcode/QR + image classification), Apple Speech transcription, and hardware-accelerated HEIC (`ImageIO`).
-  - **Command Bar (`⌥Space` / `⌃⌥Space`):** Live hybrid search (`FTS5` + `vec0` with RRF fusion), filter chips (`kind:`, `in:`, date ranges), gold highlights, `Space` split preview (`PDFView` + `QLPreviewView`), `?` Ask with verified `[n]` citations and leading-title stripping (`AskEngine.stripLeadingTitle`), and `>` Do dry-run chores through `ActionLedger` with `⌘Z` undo.
-  - **Main Window:** Home, Search, Library, Downloads, Coming Up (Document Radar with snooze/dismiss), Clean Up (SHA-256 duplicates, old installers, old screenshots — Trash only), Rules, History (conflict-aware undo sheet), and tabbed Settings (Folders, AI & Models, Shortcuts, Phone pairing QR, Agents/MCP, Storage, Network).
-  - **Grounded Smart Rename Engine (`SmartRenameSuggester`, no screen yet):** Detects messy filenames (`scan_0043`, `IMG_2231`, `Document (3)`, `Untitled`, `final-final-2`, random IDs), suggests natural-order names grounded strictly in the file's text, scrubs IDs/long numbers, skips sensitive/recovery docs, ignores prompt injection, and appends ` 2` on collisions.
-  - **Speed & Reliability (Part 1):** Incremental `entity_rules_version` / `entity_source_mtime` tracking, ≤100-row batched startup backfills with yielding, cross-process `startup_leases`, signal-based `IndexingCoordinator` wake (60s idle fallback), throttled off-main `refreshStatus`, 64 MB Mac thumbnail cache, and `PRAGMA wal_checkpoint(TRUNCATE)`.
-  - **Privacy from AI tools:** passwords and keys are removed before indexing, and private papers are hidden from connected AI apps unless you allow them.
-- **Shared v1 Look & Motion (`DesignSystem/Shared/` + Android)**
-  - `DowseGlass.swift` (Liquid Glass on macOS 26 / iOS 26, material fallback, Reduce Transparency solid panel, Increase Contrast 1 pt border), `DowseMotion.swift` / `DowseMotion.kt`, `GlassFolder.swift` / `GlassFolder.kt`.
-  - App icons, `MenuBarGlyph`, and `Art*` vector illustrations across Mac, iPhone, Android, and Browser Extension.
-- **Companion HTTPS Server (`dowse-server`)**
-  - Pinned self-signed HTTPS over Wi-Fi or Tailscale, single-use pairing codes, Bonjour `_dowse._tcp`, chunked `Range` streaming, `GET /api/folders`, `GET /api/folders/items`, `GET /api/thumbnail` (JPEG ≤320, 404 for private/iCloud/missing), `GET /api/filters/folders`, SQL-pushed `/api/search` filters (`after`, `before`, `folder`, `offset`, `hasMore`), durable `received_items` ledger for `/api/upload` (1 GB limit, 507 free-space check, atomic dedupe, async indexing) and `/api/capture` (uses configured `inboxDir`).
-- **Native Companion Apps (`Companion/iOS/DowseMobile`, `Companion/Android`)**
-  - Live pinned-HTTPS Search, Ask (with `fileID` sources & closest files), Home (`comingUp` aligned to 4), encrypted offline **Vault** (Face ID / biometrics), QR + manual pairing, Android R8 + resource shrinking enabled for release builds.
-- **Local Read-Only MCP Server (`dowse-mcp`)**
-  - Stdio JSON-RPC 2.0 MCP server scoped strictly to Dowse's local SQLite index with `<untrusted_file_content>` framing.
+Dowse blocks all network use unless you ask for something that needs it, and Settings lists every connection.
+
+- **huggingface.co**, only if you download the optional search model.
+- **A web page's own site**, only if you ask Dowse to save that page.
+- **Your phone**, only after you connect it with a code. The connection is encrypted and direct.
+
+"Check for Updates" opens the Dowse website in your browser. [PRIVACY.md](PRIVACY.md) has the full list.
 
 ## Build, test, and run
 
@@ -70,23 +62,21 @@ cd Companion/Android && \
   ./gradlew --no-daemon testDebugUnitTest assembleDebug
 ```
 
-## Status (2026-12-27)
+## Status
 
-- **Mac 1.1.1:** all 262 tests pass on Apple chips, though speed tests can go over their limits when the Mac is busy. On Intel, tested under Rosetta, everything passes except two speed limits. Not yet tried on a real Intel Mac: [Docs/INTEL_TEST.md](Docs/INTEL_TEST.md) is the checklist.
-- **iPhone and Android 1.0.0:** unchanged in Mac 1.1.
-- **Not in these versions:** sending files from a phone to the Mac, suggested names for messy files, glass folders in the Library, iPad and Android tablet layouts.
+Tested with 262 automatic tests. Intel Macs have been tested only by imitating the chip on an Apple chip Mac, not on a real one: [Docs/INTEL_TEST.md](Docs/INTEL_TEST.md) is a checklist if you have one and would like to help. iPad and Android tablets are not supported yet.
 
-[AGENTS.md](AGENTS.md) has the full list of what is done, what is not and how to test and release.
+## Documents
 
-## What this app can ever contact
-
-Dowse is local-first and default-deny: all networking in `App/`, `Engine/`, `Models/`, and `Actions/` goes through `NetworkGate`, the kill switch persists across launches, and `file://` reads are never gated. The only remote hosts Dowse can ever contact (only on explicit user action, all logged in Settings → Network):
-
-- **huggingface.co** — optional one-time download of semantic search model weights.
-- **github.com** — optional update checks.
-
-No analytics, no telemetry, no account, no cloud AI.
+| Document | What is in it |
+| --- | --- |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | How to report a problem or send a change |
+| [AGENTS.md](AGENTS.md) | The full project guide: code map, rules, tests, releases and known gaps |
+| [Companion/README.md](Companion/README.md) | The phone apps and the server they talk to |
+| [Docs/DESIGN.md](Docs/DESIGN.md) | How Dowse should look and move |
+| [SECURITY.md](SECURITY.md) | How to report a security problem |
+| [Docs/history](Docs/history) | Old plans, reports and prompts, kept for reference |
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Vendored dependencies keep their own licenses in `Vendor/grdb-vector/`.
+Dowse is under the [MIT License](LICENSE). It includes other people's open-source code, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

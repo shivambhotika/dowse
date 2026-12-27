@@ -5,7 +5,17 @@ Living log of code changes, commits, verification results, and open items.
 
 Folders, branches, open work and the release state are in [AGENTS.md](../AGENTS.md), sections 0 and 10.
 
-## Version 1.1.1 (`v1.1`), released 2026-12-27
+## Project tidy-up, 2026-12-27
+
+No change to how the apps work.
+
+- One folder and one branch: the website, the app code and the guides are joined in `main`, and the project is named `dowse`.
+- Private details in an old test (a tax number and part of a file name) were replaced with made-up ones in every version. Commit ids in this file were updated to match.
+- New: `CHANGELOG.md`, `PRIVACY.md`, `SECURITY.md`, `CONTRIBUTING.md`, `THIRD_PARTY_NOTICES.md`, an issue form and `website/licenses.html`. New, shorter `README.md`.
+- Old plans, reports and prompts moved to `Docs/history/`.
+- The Mac release script now puts the licence notices inside the app.
+
+## Version 1.1.1 , released 2026-12-27
 
 Mac only. Fixes what the owner saw in 1.1.0 on a library of 114,600 files: a slow app, a sidebar pushed off the window, and wrong dates. No database change.
 
@@ -33,21 +43,21 @@ Mac only. Fixes what the owner saw in 1.1.0 on a library of 114,600 files: a slo
 - Checked in the final file: approval on both, all three programs hold both chip types, and `dowse-server` and `dowse-mcp` start on each. The live download matches the original.
 - Tests: see [AGENTS.md](../AGENTS.md), section 7. Not checked: real Intel Mac, the owner's real library.
 
-## Version 1.1.0 (`v1.1`), released 2026-12-26
+## Version 1.1.0 , released 2026-12-26
 
 Mac only. Adds Intel Macs. The phone apps stay at 1.0.0. No database change.
 
-### `6e43e5b` — the commit that 1.1.0 was built from
+### `8013f22` — the commit that 1.1.0 was built from
 - `dowse-mcp` and `project.yml` now say 1.1.0. The iPhone and Android versions went back to 1.0.0.
 - `B7UploadFaultTests` uses the server built beside the test bundle. Before this, an Intel run tested the Apple chip server.
 - Checked: 259 of 259 tests on an Apple chip. On Intel under Rosetta, the server, upgrade and wording suites (10 of 10), confirmed to start the Intel server.
 
-### `cb97cea`
+### `237080c`
 - The AI page in Settings names the right chip. `QueryRewriter` and `RuleCompiler` use the shared `AppleFoundationModelsSupport.isAvailable`.
 - New `B7UploadFaultTests`: tests the real server with failed, repeated and simultaneous uploads.
 - Checked: 259 of 259 on an Apple chip. 257 of 259 on Intel under Rosetta; the two failures were speed limits.
 
-### `690465e`
+### `bcf804d`
 - `scripts/release-notarize.sh` builds for both chips and joins them. The file is now `Dowse-<version>.dmg`, about 20 MB.
 - `isRealIntelMac()` and plain wording for Intel Macs, with `IntelSupportTests`.
 - New `Docs/INTEL_TEST.md`.
@@ -67,7 +77,7 @@ A real Intel Mac, and the main window of the release build.
 - **Job 3 (Website pictures):** Not captured — disk space is **`1.6 GiB` free** (`< 3 GB` stop rule) and `FixtureCapture` still uses `cacheDisplay` (which renders broken white/black regions on macOS 26). Left `Docs/website-shots/` unpopulated rather than copying mockups.
 - **Verified:** `SafeUpgradeTests` (`4/4` passed in `0.227s`), `NetworkGateTests` (both static audits passed), zero new warnings.
 
-### `41dff45` — 2026-12-25 (`v1`) — Step 1B: Repair private files, two-step SecretRedactor, schema-v16, two-phase uploads
+### `0ae16f2` — 2026-12-25 (`v1`) — Step 1B: Repair private files, two-step SecretRedactor, schema-v16, two-phase uploads
 - Added `schema-v16-privacy-hardening` (`file_privacy.had_redacted_secret`, `received_items.status` + index) in `Engine/Index/BrainDatabase.swift`.
 - Rewrote `Engine/Search/SecretRedactor.swift` as a two-step whole-text detector returning `.ordinary` / `.uncertain` / `.secret` (covers all 17 prompt layouts, compound names, markdown bold/tables, CSV columns, URL `user:pass`, code secret assignments, Diceware passphrases, next-line values, prose `is`/`was`, and Indian postal PIN vs secret PIN).
   - **Before:** held-out `3/28` secrets, `13/17` ordinary.
@@ -83,7 +93,7 @@ A real Intel Mac, and the main window of the release build.
   - Android `testDebugUnitTest`: **`BUILD SUCCESSFUL in 16s`**.
   - iOS build & live GUI window/capture verification skipped due to low disk (`1.8 GiB` free, `< 3 GB` stop rule).
 
-### `92f14c9` — 2026-12-25 (`v1`) — Cleanup, bug sweep, Library split, R8 release APK check
+### `932d763` — 2026-12-25 (`v1`) — Cleanup, bug sweep, Library split, R8 release APK check
 - Cleared ~`3.9 GB` of stale build caches (`DerivedData`, `~/.cache/dowse-build`, `~/.cache/dowse-ios-*`) → **10 GiB free**.
 - Optimized `AgentDataReader.search` and `ask` to use lightweight SQL `countPrivateMatches(for:)` instead of running duplicate hybrid/passage searches; redacted multi-sentence answers containing `••••`.
 - Extracted `LibraryBrowserView` + `LibraryCardView` into `App/LibraryBrowserView.swift` (`954` lines), shrinking `App/MainWindowViews.swift` from `2,139` to `1,194` lines.
@@ -91,7 +101,7 @@ A real Intel Mac, and the main window of the release build.
 - Verified Android `assembleRelease` with R8 + resource shrinking: **`2.0 MB`** (`app-release-unsigned.apk`, down from **`21 MB`** debug).
 - **Verified:** Mac `swift test` — **`237 tests in 41 suites passed in 24.726s`** (`hybrid-search-latency p50=24.81ms p95=26.78ms`).
 
-### `f45b18b` — 2026-12-25 (`v1`) — Prompt 6 Step 1: Private files stay private
+### `dd5c21c` — 2026-12-25 (`v1`) — Prompt 6 Step 1: Private files stay private
 - Added `schema-v15-file-privacy`, `Engine/Search/SecretRedactor.swift`, `Engine/Search/FilePrivacy.swift`, and `Engine/MCP/AgentDataReader.swift`.
 - Wired `SecretRedactor` into `ExtractionPipeline` before chunking; added `excludePrivateForAI` SQL filtering before `LIMIT` in `SearchEngine`, `HybridSearch`, `SemanticConcepts.findFileIDs`, and `UnifiedSearch`.
 - Rewrote `DowseMCP/main.swift` to route exclusively through `AgentDataReader` (zero `GRDB`, SQL, or direct `UnifiedSearch`).
@@ -99,52 +109,52 @@ A real Intel Mac, and the main window of the release build.
 - Added `Tests/EngineTests/Step1PrivacyTests.swift` (5 tests including real built `dowse-mcp` binary, 30 secrets / 60 ordinary texts, raw DB + `-wal` byte scan).
 - **Verified:** `swift test --scratch-path ~/.cache/dowse-newlook` — **237 tests in 41 suites passed in 21.281s** (`hybrid-search-latency p50=22.86ms p95=25.10ms`).
 
-### `aff9955` — 2026-12-25 (`v1`) — Documentation deep-update
+### `256bb23` — 2026-12-25 (`v1`) — Documentation deep-update
 - Rewrote/expanded `AGENTS.md`, `README.md`, `Companion/README.md`, `Docs/DESIGN.md` (Section 8: v1 Design System), and `Docs/CHANGES_LOG.md` to accurately reflect `v1` architecture, migrations `schema-v1`..`schema-v14`, all REST endpoints, exact test counts, and honest remaining gaps.
 
-### `23bc315` — 2026-12-25 (`v1`)
+### `06179c7` — 2026-12-25 (`v1`)
 - **Part 10:** Added `AskEngine.stripLeadingTitle(from:fileName:)` (handles `# ` markdown line, ` — `, and `: `) + `Part10KnownFixesTests`.
 - **Audit fix:** Removed `Data(contentsOf:)` and `.removeItem(` from `Engine/Search/ReceivedItemStore.swift` (changed to `migrateLegacyUploads(_ entries: [String: String])` called from `CompanionServer.swift`).
 - **Part 12:** Updated `scripts/release-notarize.sh` to run `xcrun actool` → `Assets.car` and copy `Docs/brand/installer-background.png`; added `Docs/RELEASE_STEPS.md`.
 - **Package.swift:** Excluded `RELEASE_STEPS.md` from `Docs` target.
 - **Verified:** Mac `swift test` (232 tests in 40 suites; audits passed; isolated `hybrid-search-latency p50=20.51ms p95=21.96ms`, `Registering 10000 files stays fast` passed in `2.205s`); iOS `xcodegen` + `xcodebuild` `BUILD SUCCEEDED`; Android `testDebugUnitTest` `BUILD SUCCESSFUL in 12s` (`17/17` tests).
 
-### `475e4e7` — 2026-12-25 (`v1`)
+### `9dfe62b` — 2026-12-25 (`v1`)
 - **Part 10.3:** Removed unused legacy iOS demo files `Companion/iOS/DowseCompanion.swift` and `Companion/iOS/CompanionTools.swift` (`-1030` lines).
 
-### `d3eb1eb` — 2026-12-25 (`v1`)
+### `194bb4f` — 2026-12-25 (`v1`)
 - **Part 6:** Added `Engine/Chores/SmartRenameSuggester.swift` (grounded natural-order naming, evidence sentence, `\b\d{5,}\b` scrubbing, skips clean/sensitive/prompt-injection/rejected names, ` 2` collision suffix) + `Tests/EngineTests/Part6SmartRenameTests.swift` (30-document suite).
 
-### `56abbcf` — 2026-12-25 (`v1`)
+### `04a8d92` — 2026-12-25 (`v1`)
 - **Part 5:** Added `schema-v14-received-items` migration, `Engine/Search/ReceivedItemStore.swift`, bumped `HTTPRequestParser.maxUploadBodyBytes` to 1 GB, updated `/api/upload` (507 free-space check, atomic dedupe, stale temp cleanup, async indexing, `item_received` event), fixed `/api/capture` to use `self.inboxDir`, added `Tests/EngineTests/Part5ReceivedItemsTests.swift`.
 
-### `638dd8f` — 2026-12-25 (`v1`)
+### `42babaf` — 2026-12-25 (`v1`)
 - **Part 4:** Pushed `kind` (`sqlKindClause`), `folder` (`instr()`), `after`, `before` into `HybridSearch.lexicalSearch` SQL before `LIMIT`; fixed `offset` fetch window in `UnifiedSearch`; added `GET /api/filters/folders` and filter params/`hasMore`/400 guard on `GET /api/search`; added `Tests/EngineTests/Part4FilterTests.swift`.
 
-### `aa95da0` — 2026-12-25 (`v1`)
+### `9b52d19` — 2026-12-25 (`v1`)
 - **Part 3:** Added `schema-v13-folder-appearance` (`collections.color`, `collections.icon`), renamed `On-the-Go` → **Important papers** (`on-the-go`) and `Code & Specs` → **Code** with `colorName`/`isPrivate`/`importantPaperFileIDs`, enriched `CollectionStore` (`updateAppearance`, `restore`), added `GET /api/folders`, `GET /api/folders/items`, and `GET /api/thumbnail` (JPEG ≤320 cached in `supportDir/thumbnails`, 404 for private/iCloud/missing).
 
-### `fd207bb` — 2026-12-25 (`v1`)
+### `e23c545` — 2026-12-25 (`v1`)
 - **Part 2:** Copied `DowseGlass.swift`, `DowseMotion.swift`, `GlassFolder.swift` into `DesignSystem/Shared/` (wired into `Companion/iOS/project.yml`); copied `DowseMotion.kt` and `GlassFolder.kt` into Android; added Increase Contrast 1 pt border in `DowseGlass.swift`; updated `PrimaryGoldButtonStyle` to Capsule with `DowseMotion.press`; replaced `MobileTheme.hapticLight()` with `sensoryFeedback`.
 
-### `e002dd4` — 2026-12-25 (`v1`)
+### `8a140ea` — 2026-12-25 (`v1`)
 - **Part 1:** Added `schema-v12-part1-speed` (`entity_rules_version`, `entity_source_mtime`, `startup_leases`), `tryAcquireLease`/`releaseLease`/`checkpointWAL()`, ≤100-row batched `EntityIndexer` backfills with `Task.yield()`, signal-based `IndexingCoordinator.wake()` (60s idle safety net), throttled off-main `DowseAppState.refreshStatus(throttled:)`, 64 MB `FileThumbnailLoader` cost limit, Android R8 + resource shrinking (`proguard-rules.pro`), and `Tests/EngineTests/Part1SpeedTests.swift`.
 
-### `08a8403` — 2026-12-25 (`v1`)
+### `8e06f47` — 2026-12-25 (`v1`)
 - **Part 0:** Fixed `StepAReviewTests.swift` `file_entities` column typo, silenced 7 unhandled-file warnings in `Package.swift` `Docs` target, created `Docs/V1_REPORT.md`.
 
-### `4df2a8e` — 2026-12-25 (`v1`, cherry-picked from `app-icons` `49af027`)
+### `a69bc6a` — 2026-12-25 (`v1`, cherry-picked from `app-icons` `49af027`)
 - Added app icons, `MenuBarGlyph`, dark/light `Art*` SVG/vector illustrations, Android adaptive/monochrome icons (`dowse_mark.png` deleted), `Docs/design/v1/` reference screens and ready-made code, `Docs/brand/` assets, and `HELIUM_PROMPT_5.md`.
 
 ### Prior `new-look` / `round-2` commits
-- `1b3ab44` — Align `comingUp` cap to 4 on iOS and enrich `/api/collections/items` fields.
-- `3ddb101` — Fix Android `DowseApiClientTest.kt:79` warning, update `AGENTS.md` `gh` note, create `Docs/CHANGES_LOG.md`.
-- `d594b7d` — Add deduplication tests for `documentRadar` and Android file list parsing (`17/17` Android tests).
-- `24bdb63` — New look: Mac, iPhone, and Android screens (`53` files, `+5166 / -1744`).
-- `a0c90fd` — Bugs 19–21 (Mac): shelf drop file URL fallback, notification sync & no-repeat, open reminder at page.
-- `7c4a681` — Bugs 10–18 (Android): `file_paths.xml`, `PairingLink` parser & confirm, Ask `fileID`, `comingUp`, cancel download, friendly errors, disconnect clear, pairing rotation & icon.
-- `cf074b6` — Bugs 2–9 (iPhone): Vault privacy fix, real file export, Save to Vault, Ask `fileID` & closest, Try Again, `comingUp`, cancel search, multi-address download.
-- `600940d` — Bug 1 (Server): `/api/ask` adds `fileID` on sources and `closestFileItems`.
+- `666ad79` — Align `comingUp` cap to 4 on iOS and enrich `/api/collections/items` fields.
+- `850301a` — Fix Android `DowseApiClientTest.kt:79` warning, update `AGENTS.md` `gh` note, create `Docs/CHANGES_LOG.md`.
+- `0e5a104` — Add deduplication tests for `documentRadar` and Android file list parsing (`17/17` Android tests).
+- `667a31f` — New look: Mac, iPhone, and Android screens (`53` files, `+5166 / -1744`).
+- `0a64121` — Bugs 19–21 (Mac): shelf drop file URL fallback, notification sync & no-repeat, open reminder at page.
+- `72a4d9a` — Bugs 10–18 (Android): `file_paths.xml`, `PairingLink` parser & confirm, Ask `fileID`, `comingUp`, cancel download, friendly errors, disconnect clear, pairing rotation & icon.
+- `cebebab` — Bugs 2–9 (iPhone): Vault privacy fix, real file export, Save to Vault, Ask `fileID` & closest, Try Again, `comingUp`, cancel search, multi-address download.
+- `28edb77` — Bug 1 (Server): `/api/ask` adds `fileID` on sources and `closestFileItems`.
 
 ## Review fixes after 0dafbbb
 
