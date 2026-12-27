@@ -5,6 +5,15 @@ Living log of code changes, commits, verification results, and open items.
 
 Folders, branches, open work and the release state are in [AGENTS.md](../AGENTS.md), sections 0 and 10.
 
+## Not released yet
+
+- **Phone access after a restart:** the switch "Keep phone access on" was saved but never read when Dowse opened, so phones could not connect until someone turned it off and on. `applicationDidFinishLaunching` now calls `CompanionServerController.startIfKeptOn()`.
+- A Debug run with `--storage-root` now gives its phone server port 18942 and folders inside that root, so it never uses the real data.
+- New test target `AppTests`, which can test code in `App/`.
+- Checked by opening a test copy of the app with made-up data: with the switch on, the phone server answered; with it off, it did not start; it stopped when the app closed. No real phone was used.
+- Tests: 262 of 264 passed while other programs kept three processor cores busy. The two failures were speed limits (registering 10,000 files, hybrid search). `Engine/` did not change.
+- Still open: connecting a phone does not turn the switch on, and the switch is off at first. So after a restart, phones connect only for people who turned it on under Advanced.
+
 ## Project tidy-up, 2026-12-27
 
 No change to how the apps work.

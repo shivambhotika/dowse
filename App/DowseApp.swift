@@ -200,6 +200,7 @@ final class DowseAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificatio
         setupMenuBarItem()
         registerDefaultHotkey()
         syncNotifications()
+        state?.companionServer.startIfKeptOn()
     }
 
     func syncNotifications() {

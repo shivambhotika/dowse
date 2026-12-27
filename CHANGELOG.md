@@ -2,6 +2,10 @@
 
 Changes people will notice in each version. The detailed log for developers is [Docs/CHANGES_LOG.md](Docs/CHANGES_LOG.md).
 
+## Next Mac version, not released yet
+
+- Phone access now comes back by itself when you reopen Dowse, if you left it on.
+
 ## Mac 1.1.1, 27 December 2026
 
 - Much less work in the background on large libraries, so Dowse should feel faster.

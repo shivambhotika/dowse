@@ -95,6 +95,11 @@ let package = Package(
             path: "Tests/EngineTests"
         ),
         .testTarget(
+            name: "AppTests",
+            dependencies: ["App"],
+            path: "Tests/AppTests"
+        ),
+        .testTarget(
             name: "CompanionCoreTests",
             dependencies: ["CompanionCore"],
             path: "Tests/CompanionCoreTests"

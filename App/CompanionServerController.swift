@@ -48,7 +48,7 @@ final class CompanionServerController: ObservableObject {
     @Published var pairingLockedOut = false
     @Published var justConnectedDeviceName: String?
 
-    @AppStorage("dowse.keepPhoneAccessOn") var keepPhoneAccessOn = false
+    @AppStorage var keepPhoneAccessOn: Bool
     @AppStorage("dowse.allowWifiBrowser") var allowWifiBrowser = false
 
     var isRunning: Bool { serverState == .running }
@@ -67,14 +67,33 @@ final class CompanionServerController: ObservableObject {
     private var intentionalStop = false
     private let maxCrashRestarts = 3
 
-    init() {}
+    private let serverPath: String?
+    private let extraArguments: [String]
+
+    /// The app uses the defaults. Tests give their own settings, server and folders, so real data is never used.
+    init(
+        settings: UserDefaults = .standard,
+        port: UInt16 = 7842,
+        serverPath: String? = nil,
+        extraArguments: [String] = []
+    ) {
+        _keepPhoneAccessOn = AppStorage(wrappedValue: false, "dowse.keepPhoneAccessOn", store: settings)
+        self.serverPath = serverPath
+        self.extraArguments = extraArguments
+        self.port = port
+    }
+
+    /// Called once when Dowse opens. The saved switch only means something if it is acted on here.
+    func startIfKeptOn() {
+        if keepPhoneAccessOn { start() }
+    }
 
     func start(port overridePort: UInt16? = nil) {
         if let overridePort { self.port = overridePort }
         if case .running = serverState { return }
         if case .starting = serverState { return }
 
-        guard let binaryPath = Self.findServerBinary() else {
+        guard let binaryPath = serverPath ?? Self.findServerBinary() else {
             serverState = .error("dowse-server binary not found beside app.")
             return
         }
@@ -85,7 +104,7 @@ final class CompanionServerController: ObservableObject {
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: binaryPath)
-        proc.arguments = ["--managed", "--port", "\(port)"]
+        proc.arguments = ["--managed", "--port", "\(port)"] + extraArguments
 
         let inPipe = Pipe()
         let outPipe = Pipe()

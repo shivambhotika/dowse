@@ -84,7 +84,7 @@ public final class DowseAppState: ObservableObject {
     public let ledger: ActionLedger
     public let bookmarkStore: FolderBookmarkStore
     public let storageMaintenance: StorageMaintenance
-    let companionServer = CompanionServerController()
+    let companionServer: CompanionServerController
     let searchEngine: SearchEngine
     let hybridSearch: HybridSearch
     let unifiedSearch: UnifiedSearch
@@ -112,6 +112,15 @@ public final class DowseAppState: ObservableObject {
         }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let databasePath = folder.appendingPathComponent("dowse.sqlite").path
+        // A test copy of the app gets a test phone server: another port, and nothing from the real folders.
+        companionServer = storageRoot == nil ? CompanionServerController() : CompanionServerController(
+            port: 18942,
+            extraArguments: [
+                "--support-dir", folder.path,
+                "--inbox-dir", folder.appendingPathComponent("Inbox", isDirectory: true).path,
+                "--db", databasePath
+            ]
+        )
         let snapshotsURL = folder.appendingPathComponent("snapshots", isDirectory: true)
         let thumbnailsURL = folder.appendingPathComponent("thumbnails", isDirectory: true)
         let modelsURL = folder.appendingPathComponent("Models", isDirectory: true)
