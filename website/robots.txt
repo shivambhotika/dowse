@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://dowse-mac.vercel.app/sitemap.xml
